@@ -96,7 +96,7 @@ end
 
 ---------------- Datos ----------------
 local function shortDim(d)
-  return (tostring(d):gsub("^minecraft:", ""))
+  return (tostring(d):gsub("^[^:]*:", ""))
 end
 
 -- full = true agrega listas de online / en radio (para el volcado de alertas)
@@ -160,11 +160,12 @@ end
 -- ID de rastreo fijo por desconocido (mientras corra el script)
 local trackIds, nextTrack = {}, 1
 local function trackId(name)
-  if not trackIds[name] then
-    trackIds[name] = string.format("TRK-%03d", nextTrack)
+  local k = name:lower()
+  if not trackIds[k] then
+    trackIds[k] = string.format("TRK-%03d", nextTrack)
     nextTrack = nextTrack + 1
   end
-  return trackIds[name]
+  return trackIds[k]
 end
 
 local function fmtUptime()
@@ -180,58 +181,69 @@ local function threatLevel(strangers, total)
   else return "CLEAR", COLOR_EMPTY, "36" end
 end
 
+-- Una fila de la tabla de contactos (sin coordenadas)
+local MAX_ROWS = 20
+local function contactRow(info)
+  local friend = isFriendly(info.name)
+  local p, pos = info.data.player or {}, info.data.pos or {}
+  local dim = pos.dimension or p.dimension
+  dim = dim and shortDim(dim) or "?"
+  local hp = p.health and string.format("%.0f/%.0f", p.health, p.maxHealth or 20) or "-"
+
+  local line = string.format("%-9s %-16s %-16s %s",
+    friend and "[ALLY]" or "[HOSTILE]", info.name:sub(1, 16), dim:sub(1, 16), hp)
+  if not friend then line = line .. "  " .. trackId(info.name) end
+  return col(friend and "32" or "31", line)
+end
+
 local function buildStatus(infos, online)
-  local fields, strangers = {}, 0
+  local strangers = 0
   for _, info in ipairs(infos) do
     if not isFriendly(info.name) then strangers = strangers + 1 end
   end
   local level, color, code = threatLevel(strangers, #infos)
 
-  local desc = table.concat({
+  local lines = {
     "```ansi",
     col("36", "SENTINEL NODE // PERIMETER WATCH"),
     "",
     row("THREAT", col(code, level)),
     row("CONTACTS", #infos .. "  (hostile: " .. strangers .. ")"),
     row("RADIUS", RANGE .. " blocks"),
-    "```",
-  }, "\n")
+    "",
+  }
 
-  -- Fichas de contacto
-  for i, info in ipairs(infos) do
-    if i > 20 then break end
-    local friend = isFriendly(info.name)
-    fields[#fields + 1] = {
-      name = friend and ("[ALLY] " .. info.name)
-                     or ("[HOSTILE] " .. info.name .. " // " .. trackId(info.name)),
-      value = "```\n" .. summary(info.data) .. "\n```",
-      inline = true,
-    }
-  end
   if #infos == 0 then
-    fields[#fields + 1] = { name = "SCAN", value = "```\nno contacts in sector\n```", inline = false }
-  elseif #infos > 20 then
-    fields[#fields + 1] = { name = "OVERFLOW", value = "```\n+" .. (#infos - 20) .. " contacts not shown\n```", inline = false }
+    lines[#lines + 1] = col("36", "no contacts in sector")
+  else
+    lines[#lines + 1] = col("36", string.format("%-9s %-16s %-16s %s", "TAG", "NAME", "DIM", "HP"))
+    for i, info in ipairs(infos) do
+      if i > MAX_ROWS then
+        lines[#lines + 1] = "+" .. (#infos - MAX_ROWS) .. " more contacts not shown"
+        break
+      end
+      lines[#lines + 1] = contactRow(info)
+    end
   end
+  lines[#lines + 1] = "```"
 
   -- Red: quien esta online
-  local lines = {}
+  local net = {}
   for _, n in ipairs(online) do
-    lines[#lines + 1] = (isFriendly(n) and "[ALLY] " or "[UNK]  ") .. n
+    net[#net + 1] = (isFriendly(n) and "[ALLY] " or "[UNK]  ") .. n
   end
-  local onlineTxt = #lines > 0 and table.concat(lines, "\n") or "none"
+  local onlineTxt = #net > 0 and table.concat(net, "\n") or "none"
   if #onlineTxt > 900 then onlineTxt = onlineTxt:sub(1, 900) .. "\n..." end
-  fields[#fields + 1] = {
-    name = "NETWORK // ONLINE (" .. #online .. ")",
-    value = "```\n" .. onlineTxt .. "\n```",
-    inline = false,
-  }
 
   return {
     title = "[ PERIMETER STATUS ]",
-    description = desc,
+    description = table.concat(lines, "\n"),
     color = color,
-    fields = fields,
+    fields = {{
+      name = "NETWORK // ONLINE (" .. #online .. ")",
+      value = "```\n" .. onlineTxt .. "\n```",
+      inline = false,
+    }},
     author = { name = "SENTINEL-01" },
     footer = {
       text = "UPTIME " .. fmtUptime() .. " // SWEEP " .. textutils.formatTime(os.time(), true)
@@ -309,29 +321,33 @@ end
 -- getOnlinePlayers puede no listar a los que estan lejos, asi que llevamos una lista
 -- de nombres conocidos (equipo + todos los que vimos alguna vez) y verificamos a cada
 -- uno con getPlayerPos: si devuelve posicion, esta online.
+-- Se compara sin mayusculas, y se prefiere el nombre tal cual lo informa el servidor.
 local ROSTER_FILE = "roster.txt"
-local roster, rosterDirty = {}, false
+local roster, rosterDirty = {}, false   -- [minuscula] = nombre
 
 local function addToRoster(name)
-  if not roster[name] then
-    roster[name] = true
+  local k = name:lower()
+  if roster[k] ~= name then
+    roster[k] = name
     rosterDirty = true
   end
 end
 
-for _, n in ipairs(FRIENDLIES) do roster[n] = true end
+for _, n in ipairs(FRIENDLIES) do roster[n:lower()] = n end
 if fs.exists(ROSTER_FILE) then
   local f = fs.open(ROSTER_FILE, "r")
   local saved = textutils.unserialise(f.readAll() or "")
   f.close()
   if type(saved) == "table" then
-    for _, n in ipairs(saved) do roster[n] = true end
+    for _, n in ipairs(saved) do
+      if not roster[n:lower()] then roster[n:lower()] = n end
+    end
   end
 end
 
 local function saveRoster()
   local list = {}
-  for n in pairs(roster) do list[#list + 1] = n end
+  for _, n in pairs(roster) do list[#list + 1] = n end
   table.sort(list)
   local f = fs.open(ROSTER_FILE, "w")
   f.write(textutils.serialise(list))
@@ -342,13 +358,14 @@ end
 local function getOnlineList(infos)
   local online, marked = {}, {}
   local function mark(n)
-    if not marked[n] then
-      marked[n] = true
+    local k = n:lower()
+    if not marked[k] then
+      marked[k] = true
       online[#online + 1] = n
     end
   end
 
-  -- 1) lo que informe getOnlinePlayers
+  -- 1) lo que informe getOnlinePlayers (nombres reales)
   local ok, list = pcall(detector.getOnlinePlayers)
   if ok and type(list) == "table" then
     for _, n in ipairs(list) do addToRoster(n); mark(n) end
@@ -356,8 +373,8 @@ local function getOnlineList(infos)
   -- 2) los que estan en el radio ahora
   for _, info in ipairs(infos) do addToRoster(info.name); mark(info.name) end
   -- 3) el resto del roster: online si getPlayerPos devuelve posicion
-  for n in pairs(roster) do
-    if not marked[n] then
+  for k, n in pairs(roster) do
+    if not marked[k] then
       local okp, pos = pcall(detector.getPlayerPos, n)
       if okp and type(pos) == "table" and pos.x then mark(n) end
     end
