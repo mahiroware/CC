@@ -1,0 +1,503 @@
+-- detector.lua
+-- CC: Tweaked + Advanced Peripherals (Player Detector) -> Webhook de Discord
+-- Mantiene un embed de estado que se edita solo + alerta con mencion para desconocidos
+
+---------------- CONFIG ----------------
+local WEBHOOK_URL    = "https://discord.com/api/webhooks/1584022693588770936/oUD15mMeJfG03yhp90gtemI213zv7Mnh19t43vaCQORLbZ09RQBj0MJAxFb5bOSLhqy0"
+local BOT_NAME       = "SENTINEL-01"
+local RANGE          = 10000   -- radio (bloques) de la base
+local SCAN_INTERVAL  = 5       -- segundos entre escaneos / actualizaciones
+local ALERT_MENTION  = "@here" -- mencion para desconocidos ("" para desactivar)
+local ALERT_COOLDOWN = 60      -- seg. minimos entre menciones al mismo desconocido
+local STATUS_FILE    = "status_msg.txt" -- aca se guarda el ID del mensaje de estado
+local USE_ANSI_COLORS = true   -- si Discord muestra caracteres raros o falla el envio, ponelo en false
+local SHOW_HEADS      = true   -- cabeza de skin del intruso (minotar.net)
+
+local FRIENDLIES = {
+  "Barlinbar",
+  "RodrigosMod",
+  "Zinjuk",
+  "BaddFangz",
+  "Xyriel69",
+  "05463",
+  "CuackxD",
+}
+----------------------------------------
+
+local COLOR_FRIEND   = 5763719   -- verde
+local COLOR_STRANGE  = 15548997  -- rojo
+local COLOR_EMPTY    = 9807270   -- gris
+local COLOR_ELEVATED = 15105570  -- naranja
+
+local friendly = {}
+for _, n in ipairs(FRIENDLIES) do friendly[n:lower()] = true end
+local function isFriendly(name) return friendly[name:lower()] == true end
+
+---------------- Periferico ----------------
+local detector =
+     peripheral.find("playerDetector")
+  or peripheral.find("player_detector")
+  or peripheral.find("player detector")
+
+if not detector then
+  for _, name in ipairs(peripheral.getNames()) do
+    for _, m in ipairs(peripheral.getMethods(name) or {}) do
+      if m == "getPlayersInRange" then
+        detector = peripheral.wrap(name)
+        break
+      end
+    end
+    if detector then break end
+  end
+end
+
+if not detector then
+  printError("No se encontro un Player Detector.")
+  print("Perifericos que ve la compu:")
+  local names = peripheral.getNames()
+  if #names == 0 then print("  (ninguno)") end
+  for _, n in ipairs(names) do
+    print("  " .. n .. " -> " .. tostring(peripheral.getType(n)))
+  end
+  return
+end
+
+---------------- HTTP ----------------
+-- Request con cualquier metodo (necesario para PATCH). Devuelve texto o nil, error, codigo
+local function request(method, url, body)
+  local ok, err = http.request({
+    url = url,
+    body = body,
+    headers = { ["Content-Type"] = "application/json" },
+    method = method,
+  })
+  if not ok then return nil, err end
+
+  while true do
+    local ev, u, a, b = os.pullEvent()
+    if u == url then
+      if ev == "http_success" then
+        local text = a.readAll()
+        a.close()
+        return text
+      elseif ev == "http_failure" then
+        local code
+        if b then
+          code = b.getResponseCode()
+          b.close()
+        end
+        return nil, tostring(a), code
+      end
+    end
+  end
+end
+
+local function postMessage(payload)
+  payload.username = BOT_NAME
+  payload.allowed_mentions = { parse = { "everyone", "roles", "users" } }
+  local _, err = request("POST", WEBHOOK_URL, textutils.serializeJSON(payload))
+  if err then printError("Error webhook: " .. err) end
+end
+
+---------------- Helpers visuales ----------------
+local ESC = string.char(27)
+
+local function col(code, text)
+  if not USE_ANSI_COLORS then return text end
+  return ESC .. "[" .. code .. "m" .. text .. ESC .. "[0m"
+end
+
+local function shortDim(d)
+  return (tostring(d):gsub("^[^:]*:", ""))
+end
+
+local function dimLabel(d)
+  local s = shortDim(d):lower()
+  if s == "overworld" then return "OVERWORLD"
+  elseif s == "the_nether" then return "NETHER"
+  elseif s == "the_end" then return "END" end
+  return s:upper()
+end
+
+local function dimEmoji(d)
+  local s = shortDim(d):lower()
+  if s == "overworld" then return "🌳"
+  elseif s == "the_nether" then return "🔥"
+  elseif s == "the_end" then return "🌌" end
+  return "🌀"
+end
+
+local function bar(value, max, len, full, empty)
+  max = (max and max > 0) and max or 1
+  local f = math.floor((value / max) * len + 0.5)
+  f = math.max(0, math.min(len, f))
+  return string.rep(full or "█", f) .. string.rep(empty or "░", len - f)
+end
+
+local function getCoords(data)
+  local p, pos = data.player or {}, data.pos or {}
+  return pos.x or p.x, pos.y or p.y, pos.z or p.z
+end
+
+local function getDim(data)
+  local p, pos = data.player or {}, data.pos or {}
+  return pos.dimension or p.dimension
+end
+
+local function headUrl(name)
+  return "https://minotar.net/helm/" .. name .. "/128.png"
+end
+
+local function utcNow() return os.date("!%Y-%m-%dT%H:%M:%SZ") end
+
+---------------- Datos ----------------
+-- full = true agrega listas de online / en radio (para el volcado de alertas)
+local function collectData(name, full)
+  local data = {}
+
+  if detector.getPlayer then
+    local ok, p = pcall(detector.getPlayer, name)
+    if ok and type(p) == "table" and next(p) ~= nil then data.player = p end
+  end
+
+  local okPos, pos = pcall(detector.getPlayerPos, name)
+  if okPos and type(pos) == "table" and next(pos) ~= nil then data.pos = pos end
+
+  if full then
+    local okOn, online = pcall(detector.getOnlinePlayers)
+    if okOn and type(online) == "table" then data.onlinePlayers = online end
+    local okNear, near = pcall(detector.getPlayersInRange, RANGE)
+    if okNear and type(near) == "table" then data.playersInRange = near end
+    data.capturedAtDay = os.day()
+    data.capturedAtTime = textutils.formatTime(os.time(), true)
+  end
+  return data
+end
+
+local function dump(data)
+  local ok, s = pcall(textutils.serialise, data)
+  if not ok then s = tostring(s) end
+  s = s:gsub("`", "'")
+  if #s > 2500 then s = s:sub(1, 2500) .. "\n... (recortado)" end
+  return "```lua\n" .. s .. "\n```"
+end
+
+---------------- Embed de estado ----------------
+-- ID de rastreo fijo por desconocido (mientras corra el script)
+local trackIds, nextTrack = {}, 1
+local function trackId(name)
+  local k = name:lower()
+  if not trackIds[k] then
+    trackIds[k] = string.format("TRK-%03d", nextTrack)
+    nextTrack = nextTrack + 1
+  end
+  return trackIds[k]
+end
+
+local function fmtUptime()
+  local s = math.floor(os.clock())
+  return string.format("%dd %02dh %02dm",
+    math.floor(s / 86400), math.floor(s % 86400 / 3600), math.floor(s % 3600 / 60))
+end
+
+-- nivel, color embed, ansi, emoji, largo de la barra
+local function threatLevel(strangers, total)
+  if strangers >= 2 then return "CRITICAL", COLOR_STRANGE, "1;31", "🔴", 10
+  elseif strangers == 1 then return "ELEVATED", COLOR_ELEVATED, "1;33", "🟠", 6
+  elseif total > 0 then return "SECURE", COLOR_FRIEND, "1;32", "🟢", 3
+  else return "CLEAR", COLOR_EMPTY, "1;36", "⚪", 1 end
+end
+
+local MAX_ROWS = 15
+local function contactRow(info)
+  local friend = isFriendly(info.name)
+  local p = info.data.player or {}
+  local dim = getDim(info.data)
+  local dl = dim and dimLabel(dim) or "?"
+
+  local hp = "--"
+  if p.health then
+    local mx = p.maxHealth or 20
+    hp = bar(p.health, mx, 5) .. string.format(" %.0f/%.0f", p.health, mx)
+  end
+
+  local line = string.format("%-8s %-16s %-9s %s",
+    friend and "ALLY" or "HOSTILE", info.name:sub(1, 16), dl:sub(1, 9), hp)
+  if not friend then line = line .. "  " .. trackId(info.name) end
+  return col(friend and "32" or "1;31", (friend and "● " or "▲ ") .. line)
+end
+
+local function buildStatus(infos, online)
+  local strangers, firstStranger = 0, nil
+  local inRadius = {}
+  for _, info in ipairs(infos) do
+    inRadius[info.name:lower()] = true
+    if not isFriendly(info.name) then
+      strangers = strangers + 1
+      firstStranger = firstStranger or info.name
+    end
+  end
+  local level, color, code, emoji, blocks = threatLevel(strangers, #infos)
+
+  local lines = {
+    "```ansi",
+    col("36", "┌─ THREAT LEVEL ─────────────────────────┐"),
+    "  " .. col(code, bar(blocks, 10, 10, "█", "░") .. "  " .. level),
+    col("36", "└────────────────────────────────────────┘"),
+    "",
+  }
+
+  if #infos == 0 then
+    lines[#lines + 1] = col("36", "  ◌ no contacts in sector")
+  else
+    lines[#lines + 1] = col("1;36", string.format("  %-8s %-16s %-9s %s", "TAG", "NAME", "DIM", "HP"))
+    lines[#lines + 1] = col("36", "  " .. string.rep("─", 46))
+    for i, info in ipairs(infos) do
+      if i > MAX_ROWS then
+        lines[#lines + 1] = col("36", "  +" .. (#infos - MAX_ROWS) .. " more contacts not shown")
+        break
+      end
+      lines[#lines + 1] = " " .. contactRow(info)
+    end
+  end
+  lines[#lines + 1] = "```"
+
+  -- Red: quien esta online
+  local net = {}
+  for _, n in ipairs(online) do
+    local pin = inRadius[n:lower()] and "  📍" or ""
+    if isFriendly(n) then
+      net[#net + 1] = "🟢 **" .. n .. "**" .. pin
+    else
+      net[#net + 1] = "🔴 **" .. n .. "** ⚠️" .. pin
+    end
+  end
+  local onlineTxt = #net > 0 and table.concat(net, "\n") or "*nadie conectado*"
+  if #onlineTxt > 1000 then onlineTxt = onlineTxt:sub(1, 1000) .. "\n…" end
+
+  local embed = {
+    title = emoji .. "  PERIMETER STATUS",
+    description = table.concat(lines, "\n"),
+    color = color,
+    author = { name = "SENTINEL-01 // PERIMETER WATCH" },
+    fields = {
+      { name = "📡 CONTACTS", value = "# " .. #infos, inline = true },
+      { name = "☠️ HOSTILES", value = "# " .. strangers, inline = true },
+      { name = "📏 RADIUS",   value = "**" .. RANGE .. "** blocks", inline = true },
+      { name = "⏱️ UPTIME",   value = "`" .. fmtUptime() .. "`", inline = true },
+      { name = "🕐 LAST SWEEP", value = "`" .. textutils.formatTime(os.time(), true) .. "`", inline = true },
+      { name = "👥 ONLINE",   value = "**" .. #online .. "** players", inline = true },
+      { name = "🌐 NETWORK // ONLINE (" .. #online .. ")", value = onlineTxt, inline = false },
+    },
+    footer = { text = "SENTINEL-01 • OPSEC: EYES ONLY • refresh " .. SCAN_INTERVAL .. "s" },
+  }
+
+  if SHOW_HEADS and firstStranger then
+    embed.thumbnail = { url = headUrl(firstStranger) }
+  end
+  return embed
+end
+
+---------------- Mensaje de estado (se edita) ----------------
+local function readId()
+  if not fs.exists(STATUS_FILE) then return nil end
+  local f = fs.open(STATUS_FILE, "r")
+  local id = f.readAll()
+  f.close()
+  id = id and id:gsub("%s+", "")
+  if id == "" then return nil end
+  return id
+end
+
+local function saveId(id)
+  local f = fs.open(STATUS_FILE, "w")
+  f.write(id)
+  f.close()
+end
+
+local msgId = readId()
+
+local function createStatus(body)
+  local text, err = request("POST", WEBHOOK_URL .. "?wait=true", body)
+  if not text then
+    printError("No se pudo crear el mensaje de estado: " .. tostring(err))
+    return
+  end
+  local obj = textutils.unserializeJSON(text)
+  if obj and obj.id then
+    msgId = tostring(obj.id)
+    saveId(msgId)
+  end
+end
+
+local function updateStatus(embed)
+  embed.timestamp = utcNow()
+
+  if msgId then
+    local body = textutils.serializeJSON({ embeds = { embed } })
+    local text, err, code = request("PATCH", WEBHOOK_URL .. "/messages/" .. msgId, body)
+    if text then return end
+    if code == 404 then
+      msgId = nil -- lo borraron: creamos uno nuevo
+    else
+      printError("Error editando estado: " .. tostring(err) .. " (" .. tostring(code) .. ")")
+      return
+    end
+  end
+
+  createStatus(textutils.serializeJSON({ username = BOT_NAME, embeds = { embed } }))
+end
+
+---------------- Alerta de desconocido ----------------
+local function alertStranger(name)
+  local data = collectData(name, true)
+  local mention = ALERT_MENTION ~= "" and (ALERT_MENTION .. " ") or ""
+
+  local x, y, z = getCoords(data)
+  local dim = getDim(data)
+  local p = data.player or {}
+
+  local fields = {
+    { name = "📍 POSICIÓN",
+      value = (x and y and z) and string.format("`%d, %d, %d`", x, y, z) or "`sin datos`", inline = true },
+    { name = "🌍 DIMENSIÓN",
+      value = dim and (dimEmoji(dim) .. " " .. dimLabel(dim)) or "`?`", inline = true },
+    { name = "❤️ VIDA",
+      value = p.health and string.format("`%s` %.0f/%.0f", bar(p.health, p.maxHealth or 20, 10), p.health, p.maxHealth or 20) or "`?`",
+      inline = true },
+    { name = "🎮 MODO", value = p.gameMode and ("`" .. tostring(p.gameMode) .. "`") or "`?`", inline = true },
+    { name = "🏷️ TRACK ID", value = "`" .. trackId(name) .. "`", inline = true },
+    { name = "🕐 HORA", value = "`día " .. os.day() .. " • " .. textutils.formatTime(os.time(), true) .. "`", inline = true },
+  }
+  if data.playersInRange then
+    fields[#fields + 1] = {
+      name = "📡 EN EL RADIO (" .. #data.playersInRange .. ")",
+      value = #data.playersInRange > 0 and ("`" .. table.concat(data.playersInRange, ", "):sub(1, 900) .. "`") or "`-`",
+      inline = false,
+    }
+  end
+
+  local embed = {
+    title = "🚨  HOSTILE CONTACT // " .. name,
+    description = "**`" .. name .. "`** cruzó el perímetro (< **" .. RANGE .. "** bloques)\n\n"
+                  .. "**Datos crudos**\n" .. dump(data),
+    color = COLOR_STRANGE,
+    author = { name = "SENTINEL-01 // BREACH ALERT" },
+    fields = fields,
+    footer = { text = "SENTINEL-01 • OPSEC: EYES ONLY" },
+    timestamp = utcNow(),
+  }
+  if SHOW_HEADS then embed.thumbnail = { url = headUrl(name) } end
+
+  postMessage({
+    content = mention .. "🚨 **[ BREACH ]** `" .. name .. "` en el perímetro",
+    embeds = { embed },
+  })
+end
+
+---------------- Roster (quien esta online) ----------------
+-- getOnlinePlayers puede no listar a los que estan lejos, asi que llevamos una lista
+-- de nombres conocidos (equipo + todos los que vimos alguna vez) y verificamos a cada
+-- uno con getPlayerPos: si devuelve posicion, esta online.
+local ROSTER_FILE = "roster.txt"
+local roster, rosterDirty = {}, false   -- [minuscula] = nombre
+
+local function addToRoster(name)
+  local k = name:lower()
+  if roster[k] ~= name then
+    roster[k] = name
+    rosterDirty = true
+  end
+end
+
+for _, n in ipairs(FRIENDLIES) do roster[n:lower()] = n end
+if fs.exists(ROSTER_FILE) then
+  local f = fs.open(ROSTER_FILE, "r")
+  local saved = textutils.unserialise(f.readAll() or "")
+  f.close()
+  if type(saved) == "table" then
+    for _, n in ipairs(saved) do
+      if not roster[n:lower()] then roster[n:lower()] = n end
+    end
+  end
+end
+
+local function saveRoster()
+  local list = {}
+  for _, n in pairs(roster) do list[#list + 1] = n end
+  table.sort(list)
+  local f = fs.open(ROSTER_FILE, "w")
+  f.write(textutils.serialise(list))
+  f.close()
+  rosterDirty = false
+end
+
+local function getOnlineList(infos)
+  local online, marked = {}, {}
+  local function mark(n)
+    local k = n:lower()
+    if not marked[k] then
+      marked[k] = true
+      online[#online + 1] = n
+    end
+  end
+
+  local ok, list = pcall(detector.getOnlinePlayers)
+  if ok and type(list) == "table" then
+    for _, n in ipairs(list) do addToRoster(n); mark(n) end
+  end
+  for _, info in ipairs(infos) do addToRoster(info.name); mark(info.name) end
+  for k, n in pairs(roster) do
+    if not marked[k] then
+      local okp, pos = pcall(detector.getPlayerPos, n)
+      if okp and type(pos) == "table" and pos.x then mark(n) end
+    end
+  end
+
+  if rosterDirty then saveRoster() end
+  table.sort(online, function(a, b) return a:lower() < b:lower() end)
+  return online
+end
+
+---------------- Loop principal ----------------
+print("Detector iniciado. Radio: " .. RANGE .. " bloques")
+print("Amigos: " .. table.concat(FRIENDLIES, ", "))
+
+local prevNear = {}
+local lastAlert = {}
+local lastSig = ""
+local lastEdit = -1000
+local HEARTBEAT = 60 -- seg. entre ediciones forzadas (refresca uptime y hora)
+
+while true do
+  local ok, players = pcall(detector.getPlayersInRange, RANGE)
+  if not ok or type(players) ~= "table" then players = {} end
+
+  local near, infos = {}, {}
+  for _, name in ipairs(players) do
+    near[name] = true
+    infos[#infos + 1] = { name = name, data = collectData(name, false) }
+
+    -- Mencion SOLO si es desconocido y recien entra al radio
+    if not isFriendly(name) and not prevNear[name] then
+      local now = os.clock()
+      if not lastAlert[name] or (now - lastAlert[name]) >= ALERT_COOLDOWN then
+        lastAlert[name] = now
+        alertStranger(name)
+      end
+    end
+  end
+  prevNear = near
+
+  local online = getOnlineList(infos)
+
+  local embed = buildStatus(infos, online)
+  local sig = textutils.serialise({ embed.description, embed.color, embed.fields[7] })
+  if sig ~= lastSig or not msgId or (os.clock() - lastEdit) >= HEARTBEAT then
+    updateStatus(embed)
+    lastSig = sig
+    lastEdit = os.clock()
+  end
+
+  sleep(SCAN_INTERVAL)
+end
