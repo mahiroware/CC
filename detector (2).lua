@@ -3,13 +3,15 @@
 -- Mantiene un embed de estado que se edita solo + alerta con mencion para desconocidos
 
 ---------------- CONFIG ----------------
-local WEBHOOK_URL    = "https://canary.discord.com/api/webhooks/1584022693588770936/oUD15mMeJfG03yhp90gtemI213zv7Mnh19t43vaCQORLbZ09RQBj0MJAxFb5bOSLhqy0"
-local BOT_NAME       = "6767"
+local WEBHOOK_URL    = "https://discord.com/api/webhooks/1584022693588770936/oUD15mMeJfG03yhp90gtemI213zv7Mnh19t43vaCQORLbZ09RQBj0MJAxFb5bOSLhqy0"
+local BOT_NAME       = "SENTINEL-01"
 local RANGE          = 10000   -- radio (bloques) de la base
-local SCAN_INTERVAL  = 5      -- segundos entre escaneos / actualizaciones
+local SCAN_INTERVAL  = 5       -- segundos entre escaneos / actualizaciones
 local ALERT_MENTION  = "@here" -- mencion para desconocidos ("" para desactivar)
-local ALERT_COOLDOWN = 60     -- seg. minimos entre menciones al mismo desconocido
+local ALERT_COOLDOWN = 60      -- seg. minimos entre menciones al mismo desconocido
 local STATUS_FILE    = "status_msg.txt" -- aca se guarda el ID del mensaje de estado
+local USE_ANSI_COLORS = true   -- si Discord muestra caracteres raros o falla el envio, ponelo en false
+local SHOW_HEADS      = true   -- cabeza de skin del intruso (minotar.net)
 
 local FRIENDLIES = {
   "Barlinbar",
@@ -22,9 +24,10 @@ local FRIENDLIES = {
 }
 ----------------------------------------
 
-local COLOR_FRIEND  = 5763719   -- verde
-local COLOR_STRANGE = 15548997  -- rojo
-local COLOR_EMPTY   = 9807270   -- gris
+local COLOR_FRIEND   = 5763719   -- verde
+local COLOR_STRANGE  = 15548997  -- rojo
+local COLOR_EMPTY    = 9807270   -- gris
+local COLOR_ELEVATED = 15105570  -- naranja
 
 local friendly = {}
 for _, n in ipairs(FRIENDLIES) do friendly[n:lower()] = true end
@@ -91,15 +94,63 @@ end
 
 local function postMessage(payload)
   payload.username = BOT_NAME
+  payload.allowed_mentions = { parse = { "everyone", "roles", "users" } }
   local _, err = request("POST", WEBHOOK_URL, textutils.serializeJSON(payload))
   if err then printError("Error webhook: " .. err) end
 end
 
----------------- Datos ----------------
+---------------- Helpers visuales ----------------
+local ESC = string.char(27)
+
+local function col(code, text)
+  if not USE_ANSI_COLORS then return text end
+  return ESC .. "[" .. code .. "m" .. text .. ESC .. "[0m"
+end
+
 local function shortDim(d)
   return (tostring(d):gsub("^[^:]*:", ""))
 end
 
+local function dimLabel(d)
+  local s = shortDim(d):lower()
+  if s == "overworld" then return "OVERWORLD"
+  elseif s == "the_nether" then return "NETHER"
+  elseif s == "the_end" then return "END" end
+  return s:upper()
+end
+
+local function dimEmoji(d)
+  local s = shortDim(d):lower()
+  if s == "overworld" then return "🌳"
+  elseif s == "the_nether" then return "🔥"
+  elseif s == "the_end" then return "🌌" end
+  return "🌀"
+end
+
+local function bar(value, max, len, full, empty)
+  max = (max and max > 0) and max or 1
+  local f = math.floor((value / max) * len + 0.5)
+  f = math.max(0, math.min(len, f))
+  return string.rep(full or "█", f) .. string.rep(empty or "░", len - f)
+end
+
+local function getCoords(data)
+  local p, pos = data.player or {}, data.pos or {}
+  return pos.x or p.x, pos.y or p.y, pos.z or p.z
+end
+
+local function getDim(data)
+  local p, pos = data.player or {}, data.pos or {}
+  return pos.dimension or p.dimension
+end
+
+local function headUrl(name)
+  return "https://minotar.net/helm/" .. name .. "/128.png"
+end
+
+local function utcNow() return os.date("!%Y-%m-%dT%H:%M:%SZ") end
+
+---------------- Datos ----------------
 -- full = true agrega listas de online / en radio (para el volcado de alertas)
 local function collectData(name, full)
   local data = {}
@@ -127,37 +178,11 @@ local function dump(data)
   local ok, s = pcall(textutils.serialise, data)
   if not ok then s = tostring(s) end
   s = s:gsub("`", "'")
-  if #s > 3800 then s = s:sub(1, 3800) .. "\n... (recortado)" end
+  if #s > 2500 then s = s:sub(1, 2500) .. "\n... (recortado)" end
   return "```lua\n" .. s .. "\n```"
 end
 
--- Texto resumido de un jugador (posicion, dimension, vida, gamemode)
-local function summary(data)
-  local p, pos = data.player or {}, data.pos or {}
-  local lines = {}
-  local x, y, z = pos.x or p.x, pos.y or p.y, pos.z or p.z
-  if x and y and z then lines[#lines + 1] = string.format("Pos: %d, %d, %d", x, y, z) end
-  local dim = pos.dimension or p.dimension
-  if dim then lines[#lines + 1] = "Dim: " .. shortDim(dim) end
-  if p.health then lines[#lines + 1] = string.format("Vida: %.1f / %.1f", p.health, p.maxHealth or 20) end
-  if p.gameMode then lines[#lines + 1] = "Modo: " .. tostring(p.gameMode) end
-  if #lines == 0 then return "sin datos" end
-  return table.concat(lines, "\n")
-end
-
 ---------------- Embed de estado ----------------
-local USE_ANSI_COLORS = true  -- si Discord muestra caracteres raros o falla el envio, ponelo en false
-local ESC = string.char(27)
-
-local function col(code, text)
-  if not USE_ANSI_COLORS then return text end
-  return ESC .. "[" .. code .. "m" .. text .. ESC .. "[0m"
-end
-
-local function row(label, value)
-  return label .. " " .. string.rep(".", math.max(2, 12 - #label)) .. " " .. value
-end
-
 -- ID de rastreo fijo por desconocido (mientras corra el script)
 local trackIds, nextTrack = {}, 1
 local function trackId(name)
@@ -175,55 +200,64 @@ local function fmtUptime()
     math.floor(s / 86400), math.floor(s % 86400 / 3600), math.floor(s % 3600 / 60))
 end
 
+-- nivel, color embed, ansi, emoji, largo de la barra
 local function threatLevel(strangers, total)
-  if strangers >= 2 then return "CRITICAL", COLOR_STRANGE, "1;31"
-  elseif strangers == 1 then return "ELEVATED", 15105570, "33"
-  elseif total > 0 then return "SECURE", COLOR_FRIEND, "32"
-  else return "CLEAR", COLOR_EMPTY, "36" end
+  if strangers >= 2 then return "CRITICAL", COLOR_STRANGE, "1;31", "🔴", 10
+  elseif strangers == 1 then return "ELEVATED", COLOR_ELEVATED, "1;33", "🟠", 6
+  elseif total > 0 then return "SECURE", COLOR_FRIEND, "1;32", "🟢", 3
+  else return "CLEAR", COLOR_EMPTY, "1;36", "⚪", 1 end
 end
 
--- Una fila de la tabla de contactos (sin coordenadas)
-local MAX_ROWS = 20
+local MAX_ROWS = 15
 local function contactRow(info)
   local friend = isFriendly(info.name)
-  local p, pos = info.data.player or {}, info.data.pos or {}
-  local dim = pos.dimension or p.dimension
-  dim = dim and shortDim(dim) or "?"
-  local hp = p.health and string.format("%.0f/%.0f", p.health, p.maxHealth or 20) or "-"
+  local p = info.data.player or {}
+  local dim = getDim(info.data)
+  local dl = dim and dimLabel(dim) or "?"
 
-  local line = string.format("%-9s %-16s %-16s %s",
-    friend and "[ALLY]" or "[HOSTILE]", info.name:sub(1, 16), dim:sub(1, 16), hp)
+  local hp = "--"
+  if p.health then
+    local mx = p.maxHealth or 20
+    hp = bar(p.health, mx, 5) .. string.format(" %.0f/%.0f", p.health, mx)
+  end
+
+  local line = string.format("%-8s %-16s %-9s %s",
+    friend and "ALLY" or "HOSTILE", info.name:sub(1, 16), dl:sub(1, 9), hp)
   if not friend then line = line .. "  " .. trackId(info.name) end
-  return col(friend and "32" or "31", line)
+  return col(friend and "32" or "1;31", (friend and "● " or "▲ ") .. line)
 end
 
 local function buildStatus(infos, online)
-  local strangers = 0
+  local strangers, firstStranger = 0, nil
+  local inRadius = {}
   for _, info in ipairs(infos) do
-    if not isFriendly(info.name) then strangers = strangers + 1 end
+    inRadius[info.name:lower()] = true
+    if not isFriendly(info.name) then
+      strangers = strangers + 1
+      firstStranger = firstStranger or info.name
+    end
   end
-  local level, color, code = threatLevel(strangers, #infos)
+  local level, color, code, emoji, blocks = threatLevel(strangers, #infos)
 
   local lines = {
     "```ansi",
-    col("36", "SENTINEL NODE // PERIMETER WATCH"),
-    "",
-    row("THREAT", col(code, level)),
-    row("CONTACTS", #infos .. "  (hostile: " .. strangers .. ")"),
-    row("RADIUS", RANGE .. " blocks"),
+    col("36", "┌─ THREAT LEVEL ─────────────────────────┐"),
+    "  " .. col(code, bar(blocks, 10, 10, "█", "░") .. "  " .. level),
+    col("36", "└────────────────────────────────────────┘"),
     "",
   }
 
   if #infos == 0 then
-    lines[#lines + 1] = col("36", "no contacts in sector")
+    lines[#lines + 1] = col("36", "  ◌ no contacts in sector")
   else
-    lines[#lines + 1] = col("36", string.format("%-9s %-16s %-16s %s", "TAG", "NAME", "DIM", "HP"))
+    lines[#lines + 1] = col("1;36", string.format("  %-8s %-16s %-9s %s", "TAG", "NAME", "DIM", "HP"))
+    lines[#lines + 1] = col("36", "  " .. string.rep("─", 46))
     for i, info in ipairs(infos) do
       if i > MAX_ROWS then
-        lines[#lines + 1] = "+" .. (#infos - MAX_ROWS) .. " more contacts not shown"
+        lines[#lines + 1] = col("36", "  +" .. (#infos - MAX_ROWS) .. " more contacts not shown")
         break
       end
-      lines[#lines + 1] = contactRow(info)
+      lines[#lines + 1] = " " .. contactRow(info)
     end
   end
   lines[#lines + 1] = "```"
@@ -231,26 +265,37 @@ local function buildStatus(infos, online)
   -- Red: quien esta online
   local net = {}
   for _, n in ipairs(online) do
-    net[#net + 1] = (isFriendly(n) and "[ALLY] " or "[UNK]  ") .. n
+    local pin = inRadius[n:lower()] and "  📍" or ""
+    if isFriendly(n) then
+      net[#net + 1] = "🟢 **" .. n .. "**" .. pin
+    else
+      net[#net + 1] = "🔴 **" .. n .. "** ⚠️" .. pin
+    end
   end
-  local onlineTxt = #net > 0 and table.concat(net, "\n") or "none"
-  if #onlineTxt > 900 then onlineTxt = onlineTxt:sub(1, 900) .. "\n..." end
+  local onlineTxt = #net > 0 and table.concat(net, "\n") or "*nadie conectado*"
+  if #onlineTxt > 1000 then onlineTxt = onlineTxt:sub(1, 1000) .. "\n…" end
 
-  return {
-    title = "[ PERIMETER STATUS ]",
+  local embed = {
+    title = emoji .. "  PERIMETER STATUS",
     description = table.concat(lines, "\n"),
     color = color,
-    fields = {{
-      name = "NETWORK // ONLINE (" .. #online .. ")",
-      value = "```\n" .. onlineTxt .. "\n```",
-      inline = false,
-    }},
-    author = { name = "SENTINEL-01" },
-    footer = {
-      text = "UPTIME " .. fmtUptime() .. " // SWEEP " .. textutils.formatTime(os.time(), true)
-             .. " // OPSEC: EYES ONLY",
+    author = { name = "SENTINEL-01 // PERIMETER WATCH" },
+    fields = {
+      { name = "📡 CONTACTS", value = "# " .. #infos, inline = true },
+      { name = "☠️ HOSTILES", value = "# " .. strangers, inline = true },
+      { name = "📏 RADIUS",   value = "**" .. RANGE .. "** blocks", inline = true },
+      { name = "⏱️ UPTIME",   value = "`" .. fmtUptime() .. "`", inline = true },
+      { name = "🕐 LAST SWEEP", value = "`" .. textutils.formatTime(os.time(), true) .. "`", inline = true },
+      { name = "👥 ONLINE",   value = "**" .. #online .. "** players", inline = true },
+      { name = "🌐 NETWORK // ONLINE (" .. #online .. ")", value = onlineTxt, inline = false },
     },
+    footer = { text = "SENTINEL-01 • OPSEC: EYES ONLY • refresh " .. SCAN_INTERVAL .. "s" },
   }
+
+  if SHOW_HEADS and firstStranger then
+    embed.thumbnail = { url = headUrl(firstStranger) }
+  end
+  return embed
 end
 
 ---------------- Mensaje de estado (se edita) ----------------
@@ -286,7 +331,7 @@ local function createStatus(body)
 end
 
 local function updateStatus(embed)
-  embed.timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ")
+  embed.timestamp = utcNow()
 
   if msgId then
     local body = textutils.serializeJSON({ embeds = { embed } })
@@ -307,14 +352,46 @@ end
 local function alertStranger(name)
   local data = collectData(name, true)
   local mention = ALERT_MENTION ~= "" and (ALERT_MENTION .. " ") or ""
+
+  local x, y, z = getCoords(data)
+  local dim = getDim(data)
+  local p = data.player or {}
+
+  local fields = {
+    { name = "📍 POSICIÓN",
+      value = (x and y and z) and string.format("`%d, %d, %d`", x, y, z) or "`sin datos`", inline = true },
+    { name = "🌍 DIMENSIÓN",
+      value = dim and (dimEmoji(dim) .. " " .. dimLabel(dim)) or "`?`", inline = true },
+    { name = "❤️ VIDA",
+      value = p.health and string.format("`%s` %.0f/%.0f", bar(p.health, p.maxHealth or 20, 10), p.health, p.maxHealth or 20) or "`?`",
+      inline = true },
+    { name = "🎮 MODO", value = p.gameMode and ("`" .. tostring(p.gameMode) .. "`") or "`?`", inline = true },
+    { name = "🏷️ TRACK ID", value = "`" .. trackId(name) .. "`", inline = true },
+    { name = "🕐 HORA", value = "`día " .. os.day() .. " • " .. textutils.formatTime(os.time(), true) .. "`", inline = true },
+  }
+  if data.playersInRange then
+    fields[#fields + 1] = {
+      name = "📡 EN EL RADIO (" .. #data.playersInRange .. ")",
+      value = #data.playersInRange > 0 and ("`" .. table.concat(data.playersInRange, ", "):sub(1, 900) .. "`") or "`-`",
+      inline = false,
+    }
+  end
+
+  local embed = {
+    title = "🚨  HOSTILE CONTACT // " .. name,
+    description = "**`" .. name .. "`** cruzó el perímetro (< **" .. RANGE .. "** bloques)\n\n"
+                  .. "**Datos crudos**\n" .. dump(data),
+    color = COLOR_STRANGE,
+    author = { name = "SENTINEL-01 // BREACH ALERT" },
+    fields = fields,
+    footer = { text = "SENTINEL-01 • OPSEC: EYES ONLY" },
+    timestamp = utcNow(),
+  }
+  if SHOW_HEADS then embed.thumbnail = { url = headUrl(name) } end
+
   postMessage({
-    content = mention .. "**[ BREACH ]** `" .. name .. "` cruzo el perimetro (< " .. RANGE .. " bloques)",
-    embeds = {{
-      title = "[ HOSTILE CONTACT ] " .. name,
-      color = COLOR_STRANGE,
-      description = dump(data),
-      timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-    }},
+    content = mention .. "🚨 **[ BREACH ]** `" .. name .. "` en el perímetro",
+    embeds = { embed },
   })
 end
 
@@ -322,7 +399,6 @@ end
 -- getOnlinePlayers puede no listar a los que estan lejos, asi que llevamos una lista
 -- de nombres conocidos (equipo + todos los que vimos alguna vez) y verificamos a cada
 -- uno con getPlayerPos: si devuelve posicion, esta online.
--- Se compara sin mayusculas, y se prefiere el nombre tal cual lo informa el servidor.
 local ROSTER_FILE = "roster.txt"
 local roster, rosterDirty = {}, false   -- [minuscula] = nombre
 
@@ -366,14 +442,11 @@ local function getOnlineList(infos)
     end
   end
 
-  -- 1) lo que informe getOnlinePlayers (nombres reales)
   local ok, list = pcall(detector.getOnlinePlayers)
   if ok and type(list) == "table" then
     for _, n in ipairs(list) do addToRoster(n); mark(n) end
   end
-  -- 2) los que estan en el radio ahora
   for _, info in ipairs(infos) do addToRoster(info.name); mark(info.name) end
-  -- 3) el resto del roster: online si getPlayerPos devuelve posicion
   for k, n in pairs(roster) do
     if not marked[k] then
       local okp, pos = pcall(detector.getPlayerPos, n)
@@ -419,7 +492,7 @@ while true do
   local online = getOnlineList(infos)
 
   local embed = buildStatus(infos, online)
-  local sig = textutils.serialise({ embed.description, embed.color, embed.fields })
+  local sig = textutils.serialise({ embed.description, embed.color, embed.fields[7] })
   if sig ~= lastSig or not msgId or (os.clock() - lastEdit) >= HEARTBEAT then
     updateStatus(embed)
     lastSig = sig
