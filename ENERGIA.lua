@@ -1,53 +1,37 @@
--- energia_detector.lua
--- CC: Tweaked + Advanced Peripherals (Energy Detector) -> monitor de energia por flujo
--- Mide generacion y consumo con Energy Detectors y ESTIMA la energia almacenada.
---
--- Esquema recomendado (los detectores van EN LINEA, entre dos cables/bloques):
---   Generadores -> [DETECTOR GEN] -> Baterias -> [DETECTOR CONS] -> Consumidores
---
--- Calibrar la estimacion:  energia_detector set 80   (80% de carga actual)
+-- energia_red.lua
+-- CC: Tweaked + Mekanism -> monitor de la red de cables (buffer) -> Discord
+-- Lee el buffer de la red de cables universales. Si la red se vacia, es que se consume
+-- mas de lo que hay (baterias vacias + generacion insuficiente) -> alerta con ping.
 
 ---------------- CONFIG ----------------
 local WEBHOOK_URL    = "https://canary.discord.com/api/webhooks/1584054921437913208/lB7fTo4CSnMWnfDXw-6NhV-yHycupuNWx5yyxEwq0SFuD2Az9LcMc6YbFriDOQ8g-sxZ"
-local BOT_NAME       = "ENERGY-2"
+local BOT_NAME       = "Utsuho Reiuji"
 
--- Nombres de los Energy Detectors (miralos con el comando "peripherals").
--- Se pueden poner varios: se suman.
-local GEN_DETECTORS  = { "top" }  -- detector(es) de generacion (nombre que ves en "peripherals")
-local CONS_DETECTORS = { }       -- detector(es) de consumo (dejalo vacio si solo tenes uno)
--- Con UN solo detector el script funciona en modo "solo flujo": mide cuanta energia
--- pasa por esa linea y avisa si el flujo se corta. Con DOS (gen + cons) estima la bateria.
+local CABLE          = nil     -- nombre del cable ("left"...). nil = autodetectar
+local UNIT           = "FE"    -- etiqueta (Mekanism puede devolver J segun su config)
+local SAMPLE_INTERVAL = 1      -- seg. entre lecturas
+local SCAN_INTERVAL  = 10      -- seg. entre actualizaciones de pantalla / Discord
 
-local CAPACITY       = 10000000  -- capacidad TOTAL de tus baterias, en FE (ajustala!)
-local INITIAL_PCT    = 50        -- % inicial de carga si no hay estado guardado
-
-local UNIT           = "FE"
-local SAMPLE_INTERVAL = 1        -- seg. entre lecturas de los detectores
-local SCAN_INTERVAL  = 10        -- seg. entre actualizaciones de pantalla / Discord
-local LOW_ALERT_PCT  = 25        -- aviso (sin ping) cuando la reserva baja de este %
-local EMPTY_PCT      = 5         -- SIN ENERGIA: ping a todos cuando baja de este %
-local ALERT_REPEAT   = 600       -- seg. entre pings repetidos mientras siga sin energia
-local PING_ON_LOW    = false     -- true = tambien pingear en el aviso de reserva baja
-
--- Modo "solo flujo" (un solo detector): pingea si el flujo cae a ~0 por un rato
-local NOFLOW_THRESHOLD = 1       -- FE/t por debajo de los cuales se considera "sin flujo"
-local NOFLOW_SECONDS   = 30      -- seg. seguidos sin flujo antes de avisar y pingear
-local FLOW_LABEL       = "BASE"  -- como se llama esa linea en los mensajes
+local WARN_PCT       = 50      -- aviso (sin ping) si el buffer baja de este %
+local EMPTY_PCT      = 10      -- SIN ENERGIA: ping a todos si baja de este %
+local CONFIRM_CYCLES = 2       -- actualizaciones seguidas bajo el umbral antes de avisar
+local ALERT_REPEAT   = 600     -- seg. entre pings repetidos mientras siga sin energia
+local PING_ON_LOW    = false   -- true = tambien pingear en el aviso de reserva baja
 
 -- Menciones: Discord necesita el ID numerico de cada usuario, no el nombre.
--- Como sacarlo: Ajustes de Discord > Avanzado > Modo desarrollador (activar),
--- despues clic derecho al usuario > "Copiar ID de usuario".
+-- Ajustes de Discord > Avanzado > Modo desarrollador (activar), despues
+-- clic derecho al usuario > "Copiar ID de usuario".
 local MENTIONS = {
-  "<@ID_RODRIGOSMOD>",   -- reemplaza ID_RODRIGOSMOD por el numero, ej: <@123456789012345678>
-  "<@ID_BADDFANGZ>",
-  "<@ID_ZINJUK>",
+  "<@271688403299336192>",
+  "<@391481541462720515>",
+  "<@299895178016194563>",
 }
 
-local STATUS_FILE    = "energy_msg.txt"
-local STATE_FILE     = "energia_state.txt"
+local STATUS_FILE    = "red_msg.txt"
 local USE_ANSI_COLORS = true
 ----------------------------------------
 
+local LOW_ALERT_PCT = WARN_PCT
 local COLOR_OK, COLOR_WARN, COLOR_CRIT = 5763719, 15105570, 15548997
 
 ---------------- JSON propio (ASCII puro) ----------------
@@ -245,73 +229,37 @@ local function updateStatus(embed)
   createStatus(toJSON({ username = BOT_NAME, embeds = { embed } }))
 end
 
----------------- Estado (energia estimada) ----------------
-local stored = CAPACITY * INITIAL_PCT / 100
-
-local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
-
-local function saveState()
-  local f = fs.open(STATE_FILE, "w")
-  f.write(textutils.serialise({ stored = stored }))
-  f.close()
-end
-
-if fs.exists(STATE_FILE) then
-  local f = fs.open(STATE_FILE, "r")
-  local d = textutils.unserialise(f.readAll() or "")
-  f.close()
-  if type(d) == "table" and type(d.stored) == "number" then
-    stored = clamp(d.stored, 0, CAPACITY)
-  end
-end
-
--- Calibracion manual: energia_detector set <porcentaje>
-local args = { ... }
-if args[1] == "set" then
-  local p = tonumber(args[2])
-  if not p or p < 0 or p > 100 then
-    printError("Uso: energia_detector set <0-100>")
-    return
-  end
-  stored = CAPACITY * p / 100
-  saveState()
-  print(string.format("Estimacion calibrada en %.1f%%", p))
-  return
-end
-
----------------- Detectores ----------------
-local function readRate(list)
-  local total, okAny = 0, false
-  for _, name in ipairs(list) do
-    local ok, v = pcall(peripheral.call, name, "getTransferRate")
-    if ok and type(v) == "number" then
-      total = total + v
-      okAny = true
-    end
-  end
-  return total, okAny
-end
-
-if #GEN_DETECTORS == 0 and #CONS_DETECTORS == 0 then
-  printError("Configura GEN_DETECTORS y/o CONS_DETECTORS arriba en el script.")
-  print("Energy Detectors que ve la compu:")
-  local found = false
+---------------- Cable ----------------
+local function findCable()
+  if CABLE and peripheral.isPresent(CABLE) then return CABLE end
   for _, n in ipairs(peripheral.getNames()) do
-    local t = tostring(peripheral.getType(n))
-    if t:lower():find("energy") then
-      print("  " .. n .. " -> " .. t)
-      found = true
-    end
+    local m = {}
+    for _, x in ipairs(peripheral.getMethods(n) or {}) do m[x] = true end
+    if m.getBuffer and m.getCapacity then return n end
   end
-  if not found then
-    print("  (ninguno) - revisa que esten conectados y usa el comando: peripherals")
+  return nil
+end
+
+local cableName = findCable()
+if not cableName then
+  printError("No se encontro ningun cable de Mekanism conectado a la compu.")
+  print("Perifericos que ve la compu:")
+  for _, n in ipairs(peripheral.getNames()) do
+    print("  " .. n .. " -> " .. tostring(peripheral.getType(n)))
   end
   return
 end
 
-local flowOnly = (#GEN_DETECTORS == 0) or (#CONS_DETECTORS == 0)
-local flowLabel = FLOW_LABEL
+local function readCable()
+  local ok1, buf = pcall(peripheral.call, cableName, "getBuffer")
+  local ok2, cap = pcall(peripheral.call, cableName, "getCapacity")
+  if ok1 and ok2 and type(buf) == "number" and type(cap) == "number" and cap > 0 then
+    return true, buf, cap
+  end
+  return false
+end
 
+---------------- Menciones ----------------
 local mentionList = {}
 for _, m in ipairs(MENTIONS) do
   if m:match("^<@[!&]?%d+>$") or m == "@here" or m == "@everyone" then
@@ -319,13 +267,10 @@ for _, m in ipairs(MENTIONS) do
   end
 end
 local mentionStr = #mentionList > 0 and (table.concat(mentionList, " ") .. " ") or ""
-local function warnMentions()
-  if #mentionList < #MENTIONS then
-    print("AVISO: faltan IDs de Discord en MENTIONS; esas menciones no se envian.")
-  end
-end
 
 ---------------- Pantalla / monitor ----------------
+local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+
 local function drawTo(t, s)
   local w, h = t.getSize()
   t.setBackgroundColor(colors.black)
@@ -338,226 +283,110 @@ local function drawTo(t, s)
     t.write(txt:sub(1, w))
     y = y + 1
   end
-  local function pcol(p)
-    if p > LOW_ALERT_PCT then return colors.lime elseif p > EMPTY_PCT then return colors.orange end
-    return colors.red
-  end
-  local function asciiBar(p, len)
-    local f = clamp(math.floor(p / 100 * len + 0.5), 0, len)
-    return "[" .. string.rep("#", f) .. string.rep(".", len - f) .. "]"
-  end
-
-  line("POWER GRID (est.) // " .. UNIT, colors.cyan)
+  line("POWER NETWORK // " .. UNIT, colors.cyan)
   y = y + 1
-  line(asciiBar(s.pct, math.max(8, w - 10)) .. string.format(" %5.1f%%", s.pct), pcol(s.pct))
-  line("~" .. fmt(s.stored) .. " / " .. fmt(s.cap) .. " " .. UNIT, colors.white)
-  y = y + 1
-  line("Gen : +" .. fmt(s.gen) .. " " .. UNIT .. "/t", s.genOk and colors.lime or colors.gray)
-  line("Cons: -" .. fmt(s.cons) .. " " .. UNIT .. "/t", s.consOk and colors.orange or colors.gray)
-  line("Net : " .. (s.net >= 0 and "+" or "-") .. fmt(math.abs(s.net)) .. " " .. UNIT .. "/t",
-       s.net >= 0 and colors.lime or colors.red)
-  if s.eta then
-    line((s.net >= 0 and "Full in " or "Empty in ") .. fmtTime(s.eta), colors.white)
+  if not s.ok then
+    line("SENSOR OFFLINE", colors.red)
+    return
   end
-  if not s.genOk and #GEN_DETECTORS > 0 then line("! detector GEN sin lectura", colors.red) end
-  if not s.consOk and #CONS_DETECTORS > 0 then line("! detector CONS sin lectura", colors.red) end
+  local c = s.pct > WARN_PCT and colors.lime or (s.pct > EMPTY_PCT and colors.orange or colors.red)
+  local len = math.max(8, w - 10)
+  local f = clamp(math.floor(s.pct / 100 * len + 0.5), 0, len)
+  line("[" .. string.rep("#", f) .. string.rep(".", len - f) .. string.format("] %5.1f%%", s.pct), c)
+  line(fmt(s.buf) .. " / " .. fmt(s.cap) .. " " .. UNIT, colors.white)
+  line("Libre: " .. fmt(s.cap - s.buf) .. " " .. UNIT, colors.gray)
+  line("Tendencia: " .. s.trend, s.trend == "DRAINING" and colors.orange or colors.lime)
+  if s.eta then line("Vacia en: " .. fmtTime(s.eta), colors.red) end
+  line("Estado: " .. s.state, c)
 end
 
 ---------------- Embed de Discord ----------------
 local function buildEmbed(s)
+  if not s.ok then
+    return {
+      title = "▲  POWER NETWORK",
+      description = "```\nSENSOR OFFLINE: no se puede leer el cable '" .. cableName .. "'\n```",
+      color = COLOR_WARN,
+      author = { name = "SENTINEL-01 // ENERGY MONITOR" },
+      footer = { text = "SENTINEL-01 • POWER NETWORK" },
+    }
+  end
+
   local color, sym
-  if s.pct > LOW_ALERT_PCT then color, sym = COLOR_OK, "◆"
+  if s.pct > WARN_PCT then color, sym = COLOR_OK, "◆"
   elseif s.pct > EMPTY_PCT then color, sym = COLOR_WARN, "▲"
   else color, sym = COLOR_CRIT, "■" end
 
-  local top = math.max(s.gen, s.cons, 1)
+  local code = s.pct > WARN_PCT and "1;32" or (s.pct > EMPTY_PCT and "1;33" or "1;31")
   local lines = {
     "```ansi",
-    col("36", "┌─ GRID CHARGE (ESTIMATED) ───────────────┐"),
-    "  " .. col(pctCode(s.pct), bar(s.pct, 100, 20) .. string.format("  ~%5.1f%%", s.pct)),
+    col("36", "┌─ NETWORK BUFFER ────────────────────────┐"),
+    "  " .. col(code, bar(s.pct, 100, 20) .. string.format("  %5.1f%%", s.pct)),
     col("36", "└─────────────────────────────────────────┘"),
     "",
-    col("32", string.format("  %-12s %s  +%s %s/t", "GENERATION", bar(s.gen, top, 10), fmt(s.gen), UNIT)),
-    col("33", string.format("  %-12s %s  -%s %s/t", "CONSUMPTION", bar(s.cons, top, 10), fmt(s.cons), UNIT)),
-    col(s.net >= 0 and "1;32" or "1;31",
-        string.format("  %-12s %s  %s%s %s/t", "NET FLOW", string.rep(" ", 10),
-          s.net >= 0 and "+" or "-", fmt(math.abs(s.net)), UNIT)),
+    col("36", string.format("  %-9s %s / %s %s", "BUFFER", fmt(s.buf), fmt(s.cap), UNIT)),
+    col("36", string.format("  %-9s %s %s", "FREE", fmt(s.cap - s.buf), UNIT)),
+    col(code, string.format("  %-9s %s", "STATE", s.state)),
     "```",
   }
 
-  local etaLabel, etaVal
-  if s.eta and s.net > 0 then etaLabel, etaVal = "FULL IN", "`" .. fmtTime(s.eta) .. "`"
-  elseif s.eta and s.net < 0 then etaLabel, etaVal = "EMPTY IN", "`" .. fmtTime(s.eta) .. "`"
-  else etaLabel, etaVal = "STATE", "`stable`" end
-
-  local warn = ""
-  if not s.genOk and #GEN_DETECTORS > 0 then warn = warn .. " • GEN SENSOR OFFLINE" end
-  if not s.consOk and #CONS_DETECTORS > 0 then warn = warn .. " • CONS SENSOR OFFLINE" end
-
+  local slopeTxt = (s.slope >= 0 and "+" or "-") .. fmt(math.abs(s.slope)) .. " " .. UNIT .. "/t"
   return {
-    title = sym .. "  POWER GRID",
+    title = sym .. "  POWER NETWORK",
     description = table.concat(lines, "\n"),
     color = color,
     author = { name = "SENTINEL-01 // ENERGY MONITOR" },
     fields = {
-      { name = "▲ GENERATION", value = "**+" .. fmt(s.gen) .. "** " .. UNIT .. "/t", inline = true },
-      { name = "▼ CONSUMPTION", value = "**-" .. fmt(s.cons) .. "** " .. UNIT .. "/t", inline = true },
-      { name = "◈ NET", value = "`" .. (s.net >= 0 and "+" or "-") .. fmt(math.abs(s.net)) .. " " .. UNIT .. "/t`", inline = true },
-      { name = "◎ STORED (≈)", value = "**~" .. fmt(s.stored) .. "** " .. UNIT, inline = true },
-      { name = "◆ CAPACITY", value = "**" .. fmt(s.cap) .. "** " .. UNIT, inline = true },
-      { name = "◷ " .. etaLabel, value = etaVal, inline = true },
+      { name = "◈ BUFFER",   value = "**" .. fmt(s.buf) .. "** " .. UNIT, inline = true },
+      { name = "◎ CAPACITY", value = "**" .. fmt(s.cap) .. "** " .. UNIT, inline = true },
+      { name = "▲ FILL",     value = string.format("**%.1f%%**", s.pct), inline = true },
+      { name = "◷ TREND",    value = "`" .. s.trend .. "`  `" .. slopeTxt .. "`", inline = true },
+      { name = s.eta and "▼ EMPTY IN" or "◆ STATE", value = "`" .. (s.eta and fmtTime(s.eta) or s.state) .. "`", inline = true },
+      { name = "◴ UPTIME",   value = "`" .. fmtUptime() .. "`", inline = true },
     },
-    footer = { text = "ESTIMATE • calibrate: energia_detector set <pct> • refresh " .. SCAN_INTERVAL .. "s" .. warn },
-  }
-end
-
----------------- Modo solo flujo (un detector) ----------------
-local function drawFlow(t, s)
-  local w, h = t.getSize()
-  t.setBackgroundColor(colors.black)
-  t.clear()
-  local y = 1
-  local function line(txt, color)
-    if y > h then return end
-    t.setCursorPos(1, y)
-    t.setTextColor(color or colors.white)
-    t.write(txt:sub(1, w))
-    y = y + 1
-  end
-  line("POWER FLOW // " .. flowLabel, colors.cyan)
-  y = y + 1
-  local f = clamp(math.floor(s.rate / math.max(s.peak, 1) * math.max(8, w - 10) + 0.5), 0, math.max(8, w - 10))
-  line("[" .. string.rep("#", f) .. string.rep(".", math.max(8, w - 10) - f) .. "]",
-       s.rate > NOFLOW_THRESHOLD and colors.lime or colors.red)
-  line(fmt(s.rate) .. " " .. UNIT .. "/t  (" .. fmt(s.rate * 20) .. "/s)", colors.white)
-  line("Peak: " .. fmt(s.peak) .. " " .. UNIT .. "/t", colors.gray)
-  line("Total: " .. fmt(s.passed) .. " " .. UNIT, colors.gray)
-  if not s.ok then line("! detector sin lectura", colors.red) end
-  if s.noFlow then line("SIN FLUJO", colors.red) end
-end
-
-local function buildFlowEmbed(s)
-  local color, sym, state
-  if not s.ok then color, sym, state = COLOR_WARN, "▲", "SENSOR OFFLINE"
-  elseif s.rate > NOFLOW_THRESHOLD then color, sym, state = COLOR_OK, "◆", "ACTIVE"
-  else color, sym, state = COLOR_CRIT, "■", "NO FLOW" end
-
-  local code = (state == "ACTIVE") and "1;32" or ((state == "NO FLOW") and "1;31" or "1;33")
-  local lines = {
-    "```ansi",
-    col("36", "┌─ " .. flowLabel .. " FLOW ──────────────────────┐"),
-    "  " .. col(code, bar(s.rate, math.max(s.peak, 1), 20) .. "  " .. fmt(s.rate) .. " " .. UNIT .. "/t"),
-    col("36", "└─────────────────────────────────────────┘"),
-    "",
-    col("36", string.format("  %-10s %s", "STATE", col(code, state))),
-    "```",
-  }
-  return {
-    title = sym .. "  POWER FLOW",
-    description = table.concat(lines, "\n"),
-    color = color,
-    author = { name = "SENTINEL-01 // ENERGY MONITOR" },
-    fields = {
-      { name = "▲ " .. flowLabel, value = "**" .. fmt(s.rate) .. "** " .. UNIT .. "/t", inline = true },
-      { name = "◈ PER SECOND", value = "**" .. fmt(s.rate * 20) .. "** " .. UNIT .. "/s", inline = true },
-      { name = "◎ PEAK", value = "**" .. fmt(s.peak) .. "** " .. UNIT .. "/t", inline = true },
-      { name = "◆ TOTAL PASSED", value = "**" .. fmt(s.passed) .. "** " .. UNIT, inline = true },
-      { name = "◴ UPTIME", value = "`" .. fmtUptime() .. "`", inline = true },
-      { name = "◷ STATE", value = "`" .. state .. "`", inline = true },
-    },
-    footer = { text = "FLOW-ONLY MODE (1 detector) • refresh " .. SCAN_INTERVAL .. "s" },
+    footer = { text = "SENTINEL-01 • POWER NETWORK • cable: " .. cableName .. " • refresh " .. SCAN_INTERVAL .. "s" },
   }
 end
 
 ---------------- Loop principal ----------------
-print("Monitor de energia (detectores) iniciado.")
-if flowOnly then
-  print("Modo SOLO FLUJO (un detector: " .. flowLabel .. ")")
-else
-  print(string.format("Capacidad: %s %s | Estimado: %.1f%%", fmt(CAPACITY), UNIT, stored / CAPACITY * 100))
+print("Monitor de red de energia iniciado. Cable: " .. cableName)
+if #mentionList < #MENTIONS then
+  print("AVISO: faltan IDs de Discord en MENTIONS; esas menciones no se envian.")
 end
-warnMentions()
 
-local lowAlerted, emptyAlerted = false, false
+local history = {}            -- {t, buf} para la tendencia
+local bufSum, n, capLast = 0, 0, 0
+local lastOut = -1e9
+local emptyCycles, warnCycles = 0, 0
+local emptyAlerted, warnAlerted = false, false
 local lastEmptyPing = -1e9
-local lastT = os.clock()
-local lastOut, lastSave = -1e9, os.clock()
-local genSum, consSum, n = 0, 0, 0
-local genOkAny, consOkAny = false, false
-local peak, passed = 0, 0
-local noFlowSince, noFlowAlerted, lastNoFlowPing = nil, false, -1e9
 
 while true do
   local now = os.clock()
-  local dt = clamp(now - lastT, 0, 30)
-  lastT = now
-
-  local gen, gOk = readRate(GEN_DETECTORS)
-  local cons, cOk = readRate(CONS_DETECTORS)
-  genOkAny = genOkAny or gOk
-  consOkAny = consOkAny or cOk
-
-  -- integra la energia estimada (rates en FE/t, 20 ticks/seg)
-  if flowOnly then
-    passed = passed + (gen + cons) * 20 * dt
-    peak = math.max(peak, gen + cons)
-  else
-    stored = clamp(stored + (gen - cons) * 20 * dt, 0, CAPACITY)
+  local ok, buf, cap = readCable()
+  if ok then
+    bufSum, n, capLast = bufSum + buf, n + 1, cap
   end
-  genSum, consSum, n = genSum + gen, consSum + cons, n + 1
 
-  if now - lastOut >= SCAN_INTERVAL and n > 0 then
-    if flowOnly then
-      local rate = (genSum + consSum) / n
-      local ok = genOkAny or consOkAny
-      genSum, consSum, n = 0, 0, 0
-      genOkAny, consOkAny = false, false
+  if now - lastOut >= SCAN_INTERVAL then
+    local s = { ok = n > 0 }
+    if s.ok then
+      s.buf, s.cap = bufSum / n, capLast
+      s.pct = s.buf / s.cap * 100
+      bufSum, n = 0, 0
 
-      local noFlow = ok and rate <= NOFLOW_THRESHOLD
-      if noFlow then
-        noFlowSince = noFlowSince or now
-      else
-        noFlowSince = nil
-      end
-      local confirmed = noFlow and noFlowSince and (now - noFlowSince) >= NOFLOW_SECONDS
-
-      local s = { rate = rate, ok = ok, peak = peak, passed = passed, noFlow = confirmed }
-      drawFlow(term.current(), s)
-      for _, mon in ipairs({ peripheral.find("monitor") }) do
-        pcall(function()
-          mon.setTextScale(0.5)
-          drawFlow(mon, s)
-        end)
-      end
-      local embed = buildFlowEmbed(s)
-      updateStatus(embed)
-
-      if confirmed then
-        if not noFlowAlerted or (now - lastNoFlowPing) >= ALERT_REPEAT then
-          noFlowAlerted = true
-          lastNoFlowPing = now
-          postMessage({
-            content = mentionStr .. string.format("**■ [ SIN ENERGIA ]** sin flujo de %s hace %s",
-              flowLabel:lower(), fmtTime(now - noFlowSince)),
-            embeds = { embed },
-          })
-        end
-      elseif noFlowAlerted and ok and rate > NOFLOW_THRESHOLD then
-        noFlowAlerted = false
-        postMessage({ content = string.format("**◆ [ FLUJO RESTABLECIDO ]** %s %s/t", fmt(rate), UNIT) })
-      end
-    else
-    local s = {
-      gen = genSum / n, cons = consSum / n,
-      genOk = genOkAny, consOk = consOkAny,
-      stored = stored, cap = CAPACITY,
-    }
-    s.net = s.gen - s.cons
-    s.pct = stored / CAPACITY * 100
-    if s.net > 0.5 then s.eta = (CAPACITY - stored) / s.net / 20
-    elseif s.net < -0.5 then s.eta = stored / (-s.net) / 20 end
-    genSum, consSum, n = 0, 0, 0
-    genOkAny, consOkAny = false, false
+      history[#history + 1] = { t = now, v = s.buf }
+      while #history > 2 and (now - history[1].t) > 60 do table.remove(history, 1) end
+      local a, b = history[1], history[#history]
+      s.slope = (b.t > a.t) and ((b.v - a.v) / ((b.t - a.t) * 20)) or 0   -- por tick
+      local dPct = s.slope * 20 * 60 / s.cap * 100                         -- % por minuto
+      if dPct < -0.5 then s.trend = "DRAINING"
+      elseif dPct > 0.5 then s.trend = "CHARGING"
+      else s.trend = "STABLE" end
+      if s.slope < -0.5 and s.buf > 0 then s.eta = s.buf / (-s.slope) / 20 end
+      s.state = s.pct > WARN_PCT and "OK" or (s.pct > EMPTY_PCT and "LOW" or "NO POWER")
+    end
+    n = 0; bufSum = 0
 
     drawTo(term.current(), s)
     for _, mon in ipairs({ peripheral.find("monitor") }) do
@@ -570,45 +399,43 @@ while true do
     local embed = buildEmbed(s)
     updateStatus(embed)
 
-    -- alertas
-    if s.pct <= EMPTY_PCT then
-      lowAlerted = true
-      if not emptyAlerted or (now - lastEmptyPing) >= ALERT_REPEAT then
-        emptyAlerted = true
-        lastEmptyPing = now
-        postMessage({
-          content = mentionStr .. string.format("**■ [ SIN ENERGIA ]** reserva estimada en **%.1f%%** (consumo %s %s/t vs generacion %s %s/t)",
-            s.pct, fmt(s.cons), UNIT, fmt(s.gen), UNIT),
-          embeds = { embed },
-        })
-      end
-    else
-      if emptyAlerted and s.pct >= EMPTY_PCT + 5 then
-        emptyAlerted = false
-        postMessage({ content = string.format("**▲ [ RECUPERANDO ]** reserva estimada en **%.1f%%**", s.pct) })
-      end
-      if s.pct <= LOW_ALERT_PCT then
-        if not lowAlerted then
-          lowAlerted = true
+    if s.ok then
+      emptyCycles = (s.pct <= EMPTY_PCT) and (emptyCycles + 1) or 0
+      warnCycles  = (s.pct <= WARN_PCT)  and (warnCycles + 1)  or 0
+
+      if emptyCycles >= CONFIRM_CYCLES then
+        warnAlerted = true
+        if not emptyAlerted or (now - lastEmptyPing) >= ALERT_REPEAT then
+          emptyAlerted = true
+          lastEmptyPing = now
           postMessage({
-            content = (PING_ON_LOW and mentionStr or "") ..
-              string.format("**▲ [ RESERVA BAJA ]** estimada en **%.1f%%**", s.pct),
+            content = mentionStr .. string.format("**■ [ SIN ENERGIA ]** la red esta al **%.1f%%** (%s / %s %s)",
+              s.pct, fmt(s.buf), fmt(s.cap), UNIT),
             embeds = { embed },
           })
         end
-      elseif s.pct >= LOW_ALERT_PCT + 5 and lowAlerted then
-        lowAlerted = false
-        postMessage({ content = string.format("**◆ [ ENERGIA OK ]** reserva estimada en **%.1f%%**", s.pct) })
+      else
+        if emptyAlerted and s.pct >= EMPTY_PCT + 10 then
+          emptyAlerted = false
+          postMessage({ content = string.format("**▲ [ RECUPERANDO ]** la red esta al **%.1f%%**", s.pct) })
+        end
+        if warnCycles >= CONFIRM_CYCLES then
+          if not warnAlerted then
+            warnAlerted = true
+            postMessage({
+              content = (PING_ON_LOW and mentionStr or "") ..
+                string.format("**▲ [ ENERGIA BAJA ]** la red esta al **%.1f%%**", s.pct),
+              embeds = { embed },
+            })
+          end
+        elseif s.pct >= WARN_PCT + 10 and warnAlerted then
+          warnAlerted = false
+          postMessage({ content = string.format("**◆ [ ENERGIA OK ]** la red esta al **%.1f%%**", s.pct) })
+        end
       end
     end
 
-    end
     lastOut = os.clock()
-  end
-
-  if now - lastSave >= 30 then
-    saveState()
-    lastSave = now
   end
 
   sleep(SAMPLE_INTERVAL)
