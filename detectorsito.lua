@@ -62,6 +62,71 @@ if not detector then
   return
 end
 
+---------------- JSON propio (ASCII puro) ----------------
+-- textutils.serializeJSON rompe los caracteres UTF-8 (los trata como bytes sueltos).
+-- Este serializador decodifica UTF-8 y escapa todo lo no-ASCII como \uXXXX.
+local function jsonString(s)
+  local out, i, n = {}, 1, #s
+  while i <= n do
+    local c = s:byte(i)
+    local cp, len
+    if c < 0x80 then cp, len = c, 1
+    elseif c >= 0xF0 then cp, len = c % 8, 4
+    elseif c >= 0xE0 then cp, len = c % 16, 3
+    elseif c >= 0xC0 then cp, len = c % 32, 2
+    else cp, len = c, 1 end
+    for k = 1, len - 1 do
+      local b = s:byte(i + k)
+      if not b then break end
+      cp = cp * 64 + (b % 64)
+    end
+    i = i + len
+
+    if cp == 34 then out[#out + 1] = '\\"'
+    elseif cp == 92 then out[#out + 1] = "\\\\"
+    elseif cp == 10 then out[#out + 1] = "\\n"
+    elseif cp == 13 then out[#out + 1] = "\\r"
+    elseif cp == 9 then out[#out + 1] = "\\t"
+    elseif cp < 32 or cp > 126 then
+      if cp >= 0x10000 then
+        cp = cp - 0x10000
+        out[#out + 1] = string.format("\\u%04x\\u%04x",
+          0xD800 + math.floor(cp / 1024), 0xDC00 + cp % 1024)
+      else
+        out[#out + 1] = string.format("\\u%04x", cp)
+      end
+    else
+      out[#out + 1] = string.char(cp)
+    end
+  end
+  return '"' .. table.concat(out) .. '"'
+end
+
+local toJSON
+toJSON = function(v)
+  local t = type(v)
+  if t == "string" then return jsonString(v)
+  elseif t == "number" then return tostring(v)
+  elseif t == "boolean" then return v and "true" or "false"
+  elseif t == "table" then
+    local n = #v
+    local isArray = true
+    local count = 0
+    for _ in pairs(v) do count = count + 1 end
+    if count ~= n then isArray = false end
+    local parts = {}
+    if isArray then
+      for i = 1, n do parts[#parts + 1] = toJSON(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    for k, val in pairs(v) do
+      parts[#parts + 1] = jsonString(tostring(k)) .. ":" .. toJSON(val)
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  return "null"
+end
+
 ---------------- HTTP ----------------
 -- Request con cualquier metodo (necesario para PATCH). Devuelve texto o nil, error, codigo
 local function request(method, url, body)
@@ -95,7 +160,7 @@ end
 local function postMessage(payload)
   payload.username = BOT_NAME
   payload.allowed_mentions = { parse = { "everyone", "roles", "users" } }
-  local _, err = request("POST", WEBHOOK_URL, textutils.serializeJSON(payload))
+  local _, err = request("POST", WEBHOOK_URL, toJSON(payload))
   if err then printError("Error webhook: " .. err) end
 end
 
@@ -227,7 +292,7 @@ local function contactRow(info)
   return col(friend and "32" or "1;31", (friend and "● " or "▲ ") .. line)
 end
 
-local function buildStatus(infos, online)
+local function buildStatus(infos, online, offline)
   local strangers, firstStranger = 0, nil
   local inRadius = {}
   for _, info in ipairs(infos) do
@@ -262,18 +327,18 @@ local function buildStatus(infos, online)
   end
   lines[#lines + 1] = "```"
 
-  -- Red: quien esta online
-  local net = {}
+  -- Clan conectado / desconectado
+  local onLines, offLines = {}, {}
   for _, n in ipairs(online) do
-    local pin = inRadius[n:lower()] and "  📍" or ""
-    if isFriendly(n) then
-      net[#net + 1] = "🟢 **" .. n .. "**" .. pin
-    else
-      net[#net + 1] = "🔴 **" .. n .. "** ⚠️" .. pin
-    end
+    onLines[#onLines + 1] = "🟢 **" .. n .. "**" .. (inRadius[n:lower()] and "  📍" or "")
   end
-  local onlineTxt = #net > 0 and table.concat(net, "\n") or "*nadie conectado*"
-  if #onlineTxt > 1000 then onlineTxt = onlineTxt:sub(1, 1000) .. "\n…" end
+  for _, n in ipairs(offline) do
+    offLines[#offLines + 1] = "⚫ " .. n
+  end
+  local onTxt  = #onLines  > 0 and table.concat(onLines, "\n")  or "*nadie conectado*"
+  local offTxt = #offLines > 0 and table.concat(offLines, "\n") or "*todos conectados*"
+  if #onTxt  > 1000 then onTxt  = onTxt:sub(1, 1000)  .. "\n…" end
+  if #offTxt > 1000 then offTxt = offTxt:sub(1, 1000) .. "\n…" end
 
   local embed = {
     title = emoji .. "  PERIMETER STATUS",
@@ -281,13 +346,14 @@ local function buildStatus(infos, online)
     color = color,
     author = { name = "SENTINEL-01 // PERIMETER WATCH" },
     fields = {
-      { name = "📡 CONTACTS", value = "# " .. #infos, inline = true },
+      { name = "📡 EN BASE",  value = "# " .. #infos, inline = true },
       { name = "☠️ HOSTILES", value = "# " .. strangers, inline = true },
       { name = "📏 RADIUS",   value = "**" .. RANGE .. "** blocks", inline = true },
       { name = "⏱️ UPTIME",   value = "`" .. fmtUptime() .. "`", inline = true },
       { name = "🕐 LAST SWEEP", value = "`" .. textutils.formatTime(os.time(), true) .. "`", inline = true },
-      { name = "👥 ONLINE",   value = "**" .. #online .. "** players", inline = true },
-      { name = "🌐 NETWORK // ONLINE (" .. #online .. ")", value = onlineTxt, inline = false },
+      { name = "👥 CLAN ONLINE", value = "**" .. #online .. "** / " .. (#online + #offline), inline = true },
+      { name = "🌐 NETWORK // ONLINE (" .. #online .. ")", value = onTxt, inline = true },
+      { name = "🔌 NETWORK // DISCONNECTED (" .. #offline .. ")", value = offTxt, inline = true },
     },
     footer = { text = "SENTINEL-01 • OPSEC: EYES ONLY • refresh " .. SCAN_INTERVAL .. "s" },
   }
@@ -334,7 +400,7 @@ local function updateStatus(embed)
   embed.timestamp = utcNow()
 
   if msgId then
-    local body = textutils.serializeJSON({ embeds = { embed } })
+    local body = toJSON({ embeds = { embed } })
     local text, err, code = request("PATCH", WEBHOOK_URL .. "/messages/" .. msgId, body)
     if text then return end
     if code == 404 then
@@ -345,7 +411,7 @@ local function updateStatus(embed)
     end
   end
 
-  createStatus(textutils.serializeJSON({ username = BOT_NAME, embeds = { embed } }))
+  createStatus(toJSON({ username = BOT_NAME, embeds = { embed } }))
 end
 
 ---------------- Alerta de desconocido ----------------
@@ -395,68 +461,29 @@ local function alertStranger(name)
   })
 end
 
----------------- Roster (quien esta online) ----------------
--- getOnlinePlayers puede no listar a los que estan lejos, asi que llevamos una lista
--- de nombres conocidos (equipo + todos los que vimos alguna vez) y verificamos a cada
--- uno con getPlayerPos: si devuelve posicion, esta online.
-local ROSTER_FILE = "roster.txt"
-local roster, rosterDirty = {}, false   -- [minuscula] = nombre
-
-local function addToRoster(name)
-  local k = name:lower()
-  if roster[k] ~= name then
-    roster[k] = name
-    rosterDirty = true
+---------------- Estado del clan (online / desconectados) ----------------
+-- Para cada integrante de FRIENDLIES: esta online si aparece en getOnlinePlayers,
+-- si esta en el radio, o si getPlayerPos devuelve una posicion (cubre a los lejanos).
+local function getClanStatus(infos)
+  local seen = {}
+  local okList, list = pcall(detector.getOnlinePlayers)
+  if okList and type(list) == "table" then
+    for _, n in ipairs(list) do seen[n:lower()] = true end
   end
-end
+  for _, info in ipairs(infos) do seen[info.name:lower()] = true end
 
-for _, n in ipairs(FRIENDLIES) do roster[n:lower()] = n end
-if fs.exists(ROSTER_FILE) then
-  local f = fs.open(ROSTER_FILE, "r")
-  local saved = textutils.unserialise(f.readAll() or "")
-  f.close()
-  if type(saved) == "table" then
-    for _, n in ipairs(saved) do
-      if not roster[n:lower()] then roster[n:lower()] = n end
-    end
-  end
-end
-
-local function saveRoster()
-  local list = {}
-  for _, n in pairs(roster) do list[#list + 1] = n end
-  table.sort(list)
-  local f = fs.open(ROSTER_FILE, "w")
-  f.write(textutils.serialise(list))
-  f.close()
-  rosterDirty = false
-end
-
-local function getOnlineList(infos)
-  local online, marked = {}, {}
-  local function mark(n)
-    local k = n:lower()
-    if not marked[k] then
-      marked[k] = true
-      online[#online + 1] = n
-    end
-  end
-
-  local ok, list = pcall(detector.getOnlinePlayers)
-  if ok and type(list) == "table" then
-    for _, n in ipairs(list) do addToRoster(n); mark(n) end
-  end
-  for _, info in ipairs(infos) do addToRoster(info.name); mark(info.name) end
-  for k, n in pairs(roster) do
-    if not marked[k] then
+  local online, offline = {}, {}
+  for _, n in ipairs(FRIENDLIES) do
+    local isOn = seen[n:lower()]
+    if not isOn then
       local okp, pos = pcall(detector.getPlayerPos, n)
-      if okp and type(pos) == "table" and pos.x then mark(n) end
+      if okp and type(pos) == "table" and pos.x then isOn = true end
     end
+    if isOn then online[#online + 1] = n else offline[#offline + 1] = n end
   end
-
-  if rosterDirty then saveRoster() end
   table.sort(online, function(a, b) return a:lower() < b:lower() end)
-  return online
+  table.sort(offline, function(a, b) return a:lower() < b:lower() end)
+  return online, offline
 end
 
 ---------------- Loop principal ----------------
@@ -489,10 +516,10 @@ while true do
   end
   prevNear = near
 
-  local online = getOnlineList(infos)
+  local online, offline = getClanStatus(infos)
 
-  local embed = buildStatus(infos, online)
-  local sig = textutils.serialise({ embed.description, embed.color, embed.fields[7] })
+  local embed = buildStatus(infos, online, offline)
+  local sig = textutils.serialise({ embed.description, embed.color, embed.fields[6], embed.fields[7], embed.fields[8] })
   if sig ~= lastSig or not msgId or (os.clock() - lastEdit) >= HEARTBEAT then
     updateStatus(embed)
     lastSig = sig
