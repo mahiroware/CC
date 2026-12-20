@@ -3,7 +3,7 @@
 -- Detecta solo cualquier bloque con API de energia (baterias, matrices, celdas, etc.)
 
 ---------------- CONFIG ----------------
-local WEBHOOK_URL    = "PEGA_ACA_TU_WEBHOOK"
+local WEBHOOK_URL    = "https://canary.discord.com/api/webhooks/1584022693588770936/oUD15mMeJfG03yhp90gtemI213zv7Mnh19t43vaCQORLbZ09RQBj0MJAxFb5bOSLhqy0"
 local BOT_NAME       = "SENTINEL-01"
 local SCAN_INTERVAL  = 10      -- segundos entre lecturas / actualizaciones
 local UNIT           = "FE"    -- etiqueta de la unidad (FE, RF, J...)
