@@ -25,16 +25,16 @@ end
 
 -- Obtiene lista de jugadores online
 local function getOnlinePlayers(detector)
-    local ok, result = pcall(detector.getOnlinePlayers, detector)
+    local ok, result = pcall(function() return detector.getOnlinePlayers() end)
     if not ok or type(result) ~= "table" then
         return nil, "No se pudo obtener la lista de jugadores online."
     end
     return result, nil
 end
 
--- Obtiene jugadores dentro de un rango (centrado en el DETECTOR, no en la PC)
+-- Obtiene jugadores dentro de un rango (centrado en el DETECTOR)
 local function getPlayersInRange(detector, range)
-    local ok, result = pcall(detector.getPlayersInRange, detector, range)
+    local ok, result = pcall(function() return detector.getPlayersInRange(range) end)
     if not ok or type(result) ~= "table" then
         return nil, "No se pudo escanear jugadores en rango."
     end
@@ -43,7 +43,7 @@ end
 
 -- Obtiene la posición de un jugador específico
 local function getPlayerPosition(detector, username)
-    local ok, result = pcall(detector.getPlayerPos, detector, username)
+    local ok, result = pcall(function() return detector.getPlayerPos(username) end)
     if not ok then
         return nil, "Error al consultar al detector: " .. tostring(result)
     end
