@@ -1,25 +1,24 @@
 -- SCP-914 DUPE x64 MULTI v3 (SCP Ultimate + CC:Tweaked)
--- Ahora elige modo: Very Fine (slot 6) o Rough (slot 5) desde la PC.
--- Cadena de k valiosos (1 c/u) + relleno de 64 AL FINAL.
--- Todos los lambdas leen slot0 = 64 -> 64 bloques por trigger.
--- LUZ: ENCENDIDA = abri la GUI de la 914 y no la cierres hasta que se apague.
+-- Modo seleccionable al iniciar: Rough (slot 5) o Very Fine (slot 6)
+-- Cadena: k valiosos (1 c/u) + relleno de 64 AL FINAL, todo dentro de 170 ticks (8.5 s).
+-- slot0 es global; un solo coordinador por todas las 914.
+-- LUZ (lado top): ENCENDIDA = abrí la GUI de la 914 y no la cierres hasta que se apague.
 
 ---------------------------------------------------------------- CONFIG
 local IN_NAME, OUT_NAME, P914_NAME, LIGHT_SIDE = "left", "right", "bottom", "top"
 
 local OUT_SLOT = 4
 local FILL_NAME, FILL_COUNT = "minecraft:copper_ingot", 64
-local FILL_OUT_NAME = OUT_NAME   -- otro cofre si queres separar el relleno
+local FILL_OUT_NAME = OUT_NAME
 
-local STAGGER   = 0.1            -- segundos entre triggers (2 ticks; si hay lag, subi a 0.2/0.3)
-local MAX_ITEMS = 70             -- k: valiosos por ciclo (maximo = WINDOW / STAGGER)
-local WINDOW    = 7.5            -- ventana util de la GUI abierta, en segundos
+local STAGGER   = 0.1            -- segundos entre triggers (2 ticks; si hay lag, subi a 0.2 o 0.3)
+local MAX_ITEMS = 70             -- máx. valiosos por ciclo (ajustado a WINDOW / STAGGER)
+local WINDOW    = 7.5            -- ventana útil de GUI abierta, en segundos
 local MAX_FAILS = 3              -- ciclos fallidos seguidos antes de pausar
 
--- Se ajusta solo si k*STAGGER no entra en la ventana
 while MAX_ITEMS * STAGGER >= WINDOW do MAX_ITEMS = MAX_ITEMS - 1 end
 
--- Modo seleccionable: 6 = Very Fine, 5 = Rough
+-- MODE_SLOT: 5 = Rough, 6 = Very Fine. Se elige en el menú.
 local MODE_SLOT = 6
 
 ---------------------------------------------------------------- ESTADO
@@ -42,7 +41,6 @@ local function waitFor(cond, seconds, poll)
   return cond()
 end
 
--- os.clock() avanza por ticks del juego, asi que sigue al lag de la 914
 local function waitUntil(t)
   local d = t - os.clock()
   if d > 0 then sleep(d) end
@@ -54,7 +52,7 @@ local function freeSlots(inv)
   return inv.size() - n
 end
 
--- Saca lo que haya en el slot de salida hacia dest; devuelve el item
+-- Saca lo que haya en el slot de salida (CC slot 4) hacia el cofre destino
 local function takeOut(dest)
   local it = m914.list()[OUT_SLOT]
   if not it then return nil end
@@ -70,7 +68,7 @@ local function takeOut(dest)
   return it
 end
 
--- Plan: hasta MAX_ITEMS valiosos (round-robin entre slots) + slot del relleno
+-- Plan: hasta MAX_ITEMS valiosos (de a 1, round-robin) + slot del relleno de 64
 local function buildPlan()
   local l = input.list()
   local slots = {}
@@ -108,11 +106,11 @@ local function buildPlan()
   return trigs, fillSlot
 end
 
--- Mueve count al slot de modo (Very Fine o Rough) y espera a que la 914 lo consuma (trigger real)
+-- Mueve count ítems del cofre al slot de modo (Rough o Very Fine) y espera a que la 914 los consuma
 local function trigger(slot, count, timeout)
   local moved = input.pushItems(P914_NAME, slot, count, MODE_SLOT)
   if moved ~= count then
-    if moved > 0 then m914.pushItems(IN_NAME, MODE_SLOT) end -- devuelve lo parcial
+    if moved > 0 then m914.pushItems(IN_NAME, MODE_SLOT) end
     return false
   end
   return waitFor(function() return not has(MODE_SLOT) end, timeout, 0.05)
@@ -127,10 +125,10 @@ local function elegirModo()
     print("")
     print("Seleccioná el modo de duplicación:")
     print("")
-    print("  1) Very Fine  (slot 6) - Syringes, keycards, etc.")
-    print("  2) Rough      (slot 5) - Items con rama en Rough")
+    print("  1) Rough      (slot 5) - Lapislázuli -> mena, etc.")
+    print("  2) Very Fine  (slot 6) - Esmeralda, diamante, oro, hierro, etc.")
     print("")
-    print("  Modo actual: " .. (MODE_SLOT == 6 and "VERY FINE" or "ROUGH"))
+    print("  Modo actual: " .. (MODE_SLOT == 5 and "ROUGH" or "VERY FINE"))
     print("")
     print("  3) Empezar con este modo")
     print("  4) Salir")
@@ -138,12 +136,12 @@ local function elegirModo()
     write("Opción: ")
     local op = read()
     if op == "1" then
-      MODE_SLOT = 6
-      print("Modo cambiado a VERY FINE (slot 6).")
-      sleep(1)
-    elseif op == "2" then
       MODE_SLOT = 5
       print("Modo cambiado a ROUGH (slot 5).")
+      sleep(1)
+    elseif op == "2" then
+      MODE_SLOT = 6
+      print("Modo cambiado a VERY FINE (slot 6).")
       sleep(1)
     elseif op == "3" then
       return true
@@ -160,7 +158,7 @@ end
 local function runCycle(trigs, fillSlot)
   local k = #trigs
   light(true)
-  print("Modo: " .. (MODE_SLOT == 6 and "VERY FINE (slot 6)" or "ROUGH (slot 5)"))
+  print("Modo: " .. (MODE_SLOT == 5 and "ROUGH (slot 5)" or "VERY FINE (slot 6)"))
   print("Abri la GUI de la 914 y dejala abierta hasta que se apague la luz.")
 
   -- Trigger 1: espera a que abran la GUI
@@ -168,7 +166,7 @@ local function runCycle(trigs, fillSlot)
   local triggered = ok and 1 or 0
   local t0 = os.clock()
 
-  -- Triggers 2..k espaciados
+  -- Triggers 2..k espaciados por STAGGER
   for i = 2, k do
     if not ok then break end
     waitUntil(t0 + (i - 1) * STAGGER)
@@ -176,7 +174,7 @@ local function runCycle(trigs, fillSlot)
     if ok then triggered = i end
   end
 
-  -- Relleno 64 al final, dentro de la ventana
+  -- Relleno de 64 al final, dentro de la ventana de 8.5 s
   local okFill = false
   if ok and triggered == k then
     waitUntil(t0 + k * STAGGER)
@@ -197,7 +195,7 @@ local function runCycle(trigs, fillSlot)
         local d = takeOut(dest)
         if d then
           blocks = blocks + d.count
-          if d.count ~= FILL_COUNT then
+          if d.count ~= FILL_COUNT and not isFill then
             print("Aviso " .. label .. ": " .. d.count .. " x " .. d.name ..
                   " (esperaba " .. FILL_COUNT .. ", timing roto)")
           end
@@ -210,16 +208,16 @@ local function runCycle(trigs, fillSlot)
     end
     stats.blocks = stats.blocks + blocks
     if got < k + 1 then
-      print("Ciclo incompleto: " .. got .. "/" .. (k + 1) .. " (subi STAGGER).")
+      print("Ciclo incompleto: " .. got .. "/" .. (k + 1) .. " (subí STAGGER).")
       return false
     end
-    print(("OK: %d bloques este ciclo."):format(blocks))
+    print(("OK: %d ítems este ciclo."):format(blocks))
     return true
   end
 
-  -- Ciclo cortado
+  -- Ciclo cortado: sacar lo que haya salido
   if triggered > 0 then
-    print("Ciclo cortado tras " .. triggered .. " trigger(s); salen 1 bloque c/u.")
+    print("Ciclo cortado tras " .. triggered .. " trigger(s).")
     for _ = 1, triggered do
       if waitFor(function() return has(OUT_SLOT) end, 13, 0.1) then
         local d = takeOut(OUT_NAME)
@@ -230,7 +228,7 @@ local function runCycle(trigs, fillSlot)
       end
     end
   else
-    print("No se disparo nada (GUI cerrada). Reintento.")
+    print("No se disparó nada (GUI cerrada). Reintento.")
   end
   if has(MODE_SLOT) then m914.pushItems(IN_NAME, MODE_SLOT) end
   return false
@@ -253,13 +251,13 @@ local function main()
     return
   end
 
-  -- Limpieza inicial
+  -- Limpieza inicial de la 914
   for slot in pairs(m914.list()) do
     if slot == OUT_SLOT then m914.pushItems(OUT_NAME, slot)
     else m914.pushItems(IN_NAME, slot) end
   end
   light(false)
-  print("914 multi-dupe lista (" .. MAX_ITEMS .. " valiosos por ciclo, stagger " .. STAGGER .. "s, modo " .. (MODE_SLOT == 6 and "VERY FINE" or "ROUGH") .. ").")
+  print("914 multi-dupe lista (" .. MAX_ITEMS .. " valiosos por ciclo, stagger " .. STAGGER .. "s, modo " .. (MODE_SLOT == 5 and "ROUGH" or "VERY FINE") .. ").")
 
   local idle = false
   while true do
@@ -271,18 +269,16 @@ local function main()
     if not trigs then
       light(false)
       if not idle then
-        print("Pone " .. FILL_COUNT .. " de " .. FILL_NAME ..
+        print("Poné " .. FILL_COUNT .. " de " .. FILL_NAME ..
               " (relleno) y lo que quieras duplicar (en otros slots) en el cofre de entrada.")
         idle = true
       end
       sleep(1)
     elseif freeSlots(outChest) < 3 then
-      -- Evita que un cofre lleno rompa el timing en medio de la ventana
       light(false)
       print("Poco espacio en el cofre de salida, vacialo...")
       sleep(3)
     else
-      -- Recorta k a lo que entra en el cofre de salida (1 slot por salida + margen)
       local cap = freeSlots(outChest) - 2
       if #trigs > cap then
         print("Cofre de salida chico: k recortado a " .. cap)
@@ -293,11 +289,11 @@ local function main()
 
       stats.cycles = stats.cycles + 1
       if good then stats.ok = stats.ok + 1 fails = 0 else fails = fails + 1 end
-      print(("Ciclos: %d (%d ok) | bloques totales: %d"):format(
+      print(("Ciclos: %d (%d ok) | totales: %d"):format(
         stats.cycles, stats.ok, stats.blocks))
 
       if fails >= MAX_FAILS then
-        print(MAX_FAILS .. " ciclos fallidos seguidos. Pausa 10s (revisa STAGGER/lag).")
+        print(MAX_FAILS .. " ciclos fallidos seguidos. Pausa 10s (revisá STAGGER/lag).")
         sleep(10)
         fails = 0
       end
@@ -305,7 +301,7 @@ local function main()
   end
 end
 
--- Si algo falla (periferico desconectado, etc.) apaga la luz y reintenta
+-- Loop principal con recuperación de errores
 while true do
   local ok, err = pcall(main)
   pcall(light, false)
