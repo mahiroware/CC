@@ -3,9 +3,9 @@
 -- Mantiene un embed de estado que se edita solo + alerta con mencion para desconocidos
 
 ---------------- CONFIG ----------------
-local WEBHOOK_URL    = "https://canary.discord.com/api/webhooks/1583792783083315401/3lUdjEX2HvxWsMVdJNKaX2JS1SWHJVNPNdv_0HeYkxZ-GOzqQtZQ10Y6zEuO7yyUo_D4"
-local BOT_NAME       = "Detector de Base"
-local RANGE          = 5000   -- radio (bloques) de la base
+local WEBHOOK_URL    = "https://canary.discord.com/api/webhooks/1584022693588770936/oUD15mMeJfG03yhp90gtemI213zv7Mnh19t43vaCQORLbZ09RQBj0MJAxFb5bOSLhqy0"
+local BOT_NAME       = "coquetaaaa"
+local RANGE          = 10000   -- radio (bloques) de la base
 local SCAN_INTERVAL  = 5      -- segundos entre escaneos / actualizaciones
 local ALERT_MENTION  = "@here" -- mencion para desconocidos ("" para desactivar)
 local ALERT_COOLDOWN = 60     -- seg. minimos entre menciones al mismo desconocido
@@ -18,6 +18,7 @@ local FRIENDLIES = {
   "BaddFangz",
   "Xyriel69",
   "05463",
+  "CuackxD",
 }
 ----------------------------------------
 
