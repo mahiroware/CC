@@ -184,12 +184,12 @@ local function dimLabel(d)
   return s:upper()
 end
 
-local function dimEmoji(d)
+local function dimSymbol(d)
   local s = shortDim(d):lower()
-  if s == "overworld" then return "🌳"
-  elseif s == "the_nether" then return "🔥"
-  elseif s == "the_end" then return "🌌" end
-  return "🌀"
+  if s == "overworld" then return "◍"
+  elseif s == "the_nether" then return "◬"
+  elseif s == "the_end" then return "◌" end
+  return "◈"
 end
 
 local function bar(value, max, len, full, empty)
@@ -267,10 +267,10 @@ end
 
 -- nivel, color embed, ansi, emoji, largo de la barra
 local function threatLevel(strangers, total)
-  if strangers >= 2 then return "CRITICAL", COLOR_STRANGE, "1;31", "🔴", 10
-  elseif strangers == 1 then return "ELEVATED", COLOR_ELEVATED, "1;33", "🟠", 6
-  elseif total > 0 then return "SECURE", COLOR_FRIEND, "1;32", "🟢", 3
-  else return "CLEAR", COLOR_EMPTY, "1;36", "⚪", 1 end
+  if strangers >= 2 then return "CRITICAL", COLOR_STRANGE, "1;31", "■", 10
+  elseif strangers == 1 then return "ELEVATED", COLOR_ELEVATED, "1;33", "▲", 6
+  elseif total > 0 then return "SECURE", COLOR_FRIEND, "1;32", "◆", 3
+  else return "CLEAR", COLOR_EMPTY, "1;36", "◇", 1 end
 end
 
 local MAX_ROWS = 15
@@ -296,7 +296,7 @@ local function buildStatus(infos, online, offline)
   local strangers, firstStranger = 0, nil
   local inRadius = {}
   for _, info in ipairs(infos) do
-    inRadius[info.name:lower()] = true
+    inRadius[(info.name:lower():gsub("[^%w_]", ""))] = true
     if not isFriendly(info.name) then
       strangers = strangers + 1
       firstStranger = firstStranger or info.name
@@ -330,10 +330,10 @@ local function buildStatus(infos, online, offline)
   -- Clan conectado / desconectado
   local onLines, offLines = {}, {}
   for _, n in ipairs(online) do
-    onLines[#onLines + 1] = "🟢 **" .. n .. "**" .. (inRadius[n:lower()] and "  📍" or "")
+    onLines[#onLines + 1] = "● **" .. n .. "**" .. (inRadius[(n:lower():gsub("[^%w_]", ""))] and "  ⌖ base" or "")
   end
   for _, n in ipairs(offline) do
-    offLines[#offLines + 1] = "⚫ " .. n
+    offLines[#offLines + 1] = "○ " .. n
   end
   local onTxt  = #onLines  > 0 and table.concat(onLines, "\n")  or "*nadie conectado*"
   local offTxt = #offLines > 0 and table.concat(offLines, "\n") or "*todos conectados*"
@@ -346,14 +346,14 @@ local function buildStatus(infos, online, offline)
     color = color,
     author = { name = "SENTINEL-01 // PERIMETER WATCH" },
     fields = {
-      { name = "📡 EN BASE",  value = "# " .. #infos, inline = true },
-      { name = "☠️ HOSTILES", value = "# " .. strangers, inline = true },
-      { name = "📏 RADIUS",   value = "**" .. RANGE .. "** blocks", inline = true },
-      { name = "⏱️ UPTIME",   value = "`" .. fmtUptime() .. "`", inline = true },
-      { name = "🕐 LAST SWEEP", value = "`" .. textutils.formatTime(os.time(), true) .. "`", inline = true },
-      { name = "👥 CLAN ONLINE", value = "**" .. #online .. "** / " .. (#online + #offline), inline = true },
-      { name = "🌐 NETWORK // ONLINE (" .. #online .. ")", value = onTxt, inline = true },
-      { name = "🔌 NETWORK // DISCONNECTED (" .. #offline .. ")", value = offTxt, inline = true },
+      { name = "⌖ EN BASE",  value = "# " .. #infos, inline = true },
+      { name = "▲ HOSTILES", value = "# " .. strangers, inline = true },
+      { name = "◎ RADIUS",   value = "**" .. RANGE .. "** blocks", inline = true },
+      { name = "◷ UPTIME",   value = "`" .. fmtUptime() .. "`", inline = true },
+      { name = "◴ LAST SWEEP", value = "`" .. textutils.formatTime(os.time(), true) .. "`", inline = true },
+      { name = "◈ CLAN ONLINE", value = "**" .. #online .. "** / " .. (#online + #offline), inline = true },
+      { name = "● NETWORK // ONLINE (" .. #online .. ")", value = onTxt, inline = true },
+      { name = "○ NETWORK // DISCONNECTED (" .. #offline .. ")", value = offTxt, inline = true },
     },
     footer = { text = "SENTINEL-01 • OPSEC: EYES ONLY • refresh " .. SCAN_INTERVAL .. "s" },
   }
@@ -424,27 +424,27 @@ local function alertStranger(name)
   local p = data.player or {}
 
   local fields = {
-    { name = "📍 POSICIÓN",
+    { name = "⌖ POSICIÓN",
       value = (x and y and z) and string.format("`%d, %d, %d`", x, y, z) or "`sin datos`", inline = true },
-    { name = "🌍 DIMENSIÓN",
-      value = dim and (dimEmoji(dim) .. " " .. dimLabel(dim)) or "`?`", inline = true },
-    { name = "❤️ VIDA",
+    { name = "◎ DIMENSIÓN",
+      value = dim and (dimSymbol(dim) .. " " .. dimLabel(dim)) or "`?`", inline = true },
+    { name = "✚ VIDA",
       value = p.health and string.format("`%s` %.0f/%.0f", bar(p.health, p.maxHealth or 20, 10), p.health, p.maxHealth or 20) or "`?`",
       inline = true },
-    { name = "🎮 MODO", value = p.gameMode and ("`" .. tostring(p.gameMode) .. "`") or "`?`", inline = true },
-    { name = "🏷️ TRACK ID", value = "`" .. trackId(name) .. "`", inline = true },
-    { name = "🕐 HORA", value = "`día " .. os.day() .. " • " .. textutils.formatTime(os.time(), true) .. "`", inline = true },
+    { name = "◇ MODO", value = p.gameMode and ("`" .. tostring(p.gameMode) .. "`") or "`?`", inline = true },
+    { name = "⌗ TRACK ID", value = "`" .. trackId(name) .. "`", inline = true },
+    { name = "◴ HORA", value = "`día " .. os.day() .. " • " .. textutils.formatTime(os.time(), true) .. "`", inline = true },
   }
   if data.playersInRange then
     fields[#fields + 1] = {
-      name = "📡 EN EL RADIO (" .. #data.playersInRange .. ")",
+      name = "◉ EN EL RADIO (" .. #data.playersInRange .. ")",
       value = #data.playersInRange > 0 and ("`" .. table.concat(data.playersInRange, ", "):sub(1, 900) .. "`") or "`-`",
       inline = false,
     }
   end
 
   local embed = {
-    title = "🚨  HOSTILE CONTACT // " .. name,
+    title = "▲  HOSTILE CONTACT // " .. name,
     description = "**`" .. name .. "`** cruzó el perímetro (< **" .. RANGE .. "** bloques)\n\n"
                   .. "**Datos crudos**\n" .. dump(data),
     color = COLOR_STRANGE,
@@ -456,30 +456,72 @@ local function alertStranger(name)
   if SHOW_HEADS then embed.thumbnail = { url = headUrl(name) } end
 
   postMessage({
-    content = mention .. "🚨 **[ BREACH ]** `" .. name .. "` en el perímetro",
+    content = mention .. "**▲ [ BREACH ]** `" .. name .. "` en el perímetro",
     embeds = { embed },
   })
 end
 
 ---------------- Estado del clan (online / desconectados) ----------------
--- Para cada integrante de FRIENDLIES: esta online si aparece en getOnlinePlayers,
--- si esta en el radio, o si getPlayerPos devuelve una posicion (cubre a los lejanos).
+-- Un integrante cuenta como ONLINE si cualquiera de estas cosas lo ve:
+--   getOnlinePlayers, el radio, getPlayerPos o getPlayer.
+-- Los nombres se comparan normalizados (sin mayusculas ni simbolos raros, por si el
+-- servidor agrega prefijos). Para evitar parpadeos, tiene que fallar OFFLINE_GRACE
+-- escaneos seguidos antes de pasar a desconectado.
+local OFFLINE_GRACE = 3
+local DEBUG_PRESENCE = true  -- imprime en la compu por que alguien figura desconectado
+
+local function norm(n) return (tostring(n):lower():gsub("[^%w_]", "")) end
+
+local misses, wasOnline = {}, {}
+
 local function getClanStatus(infos)
-  local seen = {}
+  local seen, rawList = {}, {}
   local okList, list = pcall(detector.getOnlinePlayers)
   if okList and type(list) == "table" then
-    for _, n in ipairs(list) do seen[n:lower()] = true end
+    for _, n in pairs(list) do
+      if type(n) == "string" then
+        seen[norm(n)] = true
+        rawList[#rawList + 1] = n
+      end
+    end
   end
-  for _, info in ipairs(infos) do seen[info.name:lower()] = true end
+  for _, info in ipairs(infos) do seen[norm(info.name)] = true end
 
   local online, offline = {}, {}
   for _, n in ipairs(FRIENDLIES) do
-    local isOn = seen[n:lower()]
+    local k = norm(n)
+    local isOn = seen[k]
+    local posInfo = "-"
     if not isOn then
       local okp, pos = pcall(detector.getPlayerPos, n)
-      if okp and type(pos) == "table" and pos.x then isOn = true end
+      if okp and type(pos) == "table" and (pos.x or next(pos) ~= nil) then
+        isOn = true
+      else
+        posInfo = okp and "vacio" or "error"
+      end
     end
-    if isOn then online[#online + 1] = n else offline[#offline + 1] = n end
+    if not isOn and detector.getPlayer then
+      local okg, p = pcall(detector.getPlayer, n)
+      if okg and type(p) == "table" and next(p) ~= nil then isOn = true end
+    end
+
+    if isOn then
+      misses[k] = 0
+      wasOnline[k] = true
+      online[#online + 1] = n
+    else
+      misses[k] = (misses[k] or 0) + 1
+      if wasOnline[k] and misses[k] < OFFLINE_GRACE then
+        online[#online + 1] = n  -- gracia: puede ser un fallo puntual
+      else
+        if wasOnline[k] and DEBUG_PRESENCE then
+          print(string.format("[offline] %s | getPlayerPos=%s | online reportado: %s",
+            n, posInfo, #rawList > 0 and table.concat(rawList, ", ") or "(lista vacia)"))
+        end
+        wasOnline[k] = false
+        offline[#offline + 1] = n
+      end
+    end
   end
   table.sort(online, function(a, b) return a:lower() < b:lower() end)
   table.sort(offline, function(a, b) return a:lower() < b:lower() end)
