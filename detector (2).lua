@@ -4,7 +4,7 @@
 
 ---------------- CONFIG ----------------
 local WEBHOOK_URL    = "https://canary.discord.com/api/webhooks/1584022693588770936/oUD15mMeJfG03yhp90gtemI213zv7Mnh19t43vaCQORLbZ09RQBj0MJAxFb5bOSLhqy0"
-local BOT_NAME       = "coquetaaaa"
+local BOT_NAME       = "6767"
 local RANGE          = 10000   -- radio (bloques) de la base
 local SCAN_INTERVAL  = 5      -- segundos entre escaneos / actualizaciones
 local ALERT_MENTION  = "@here" -- mencion para desconocidos ("" para desactivar)
