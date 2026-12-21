@@ -11,8 +11,8 @@ local OUT_SLOT = 4
 local FILL_NAME, FILL_COUNT = "minecraft:copper_ingot", 64
 local FILL_OUT_NAME = OUT_NAME
 
-local STAGGER   = 0.15           -- segundos entre triggers (si hay lag, subi a 0.3)
-local MAX_ITEMS = 10             -- máx. de stacks valiosos por ciclo (ajustado a WINDOW / STAGGER)
+local STAGGER   = 0.07           -- segundos entre triggers (si hay lag, subi a 0.3)
+local MAX_ITEMS = 70             -- máx. de stacks valiosos por ciclo (ajustado a WINDOW / STAGGER)
 local WINDOW    = 8.0            -- ventana útil de GUI abierta, en segundos
 local MAX_FAILS = 3
 
