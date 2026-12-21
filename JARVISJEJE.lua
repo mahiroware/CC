@@ -1,11 +1,9 @@
 -- ============================================================
--- JARVIS DEF - AE2 (Advanced Peripherals 0.8 / 1.21.1)
+-- JARVIS DEF v2 - AE2 (fix count + sendMessageToPlayer)
 -- bottom = me_bridge | top = chat_box
--- Comandos: !stock <item> | !craft <cant> <item> | !energia | !cpus | !ayuda
--- Tip: agrega $ adelante ($!stock iron) para modo privado
 -- ============================================================
 
-local PREFIJO = "JARVIS"
+local PREFIJO = "Expression2"
 local MAX_RES = 5
 
 local me = peripheral.wrap("bottom")
@@ -16,11 +14,12 @@ if not chat then error("No se encontro chat_box en 'top'.") end
 
 local function responder(jugador, msg)
     print("-> [" .. jugador .. "] " .. msg)
-    local ok, err = pcall(chat.sendMessage, msg, {
-        prefix = PREFIJO,
-        bracketsColor = "&b",
-        player = jugador,
-    })
+    local ok, err
+    if type(chat.sendMessageToPlayer) == "function" then
+        ok, err = pcall(chat.sendMessageToPlayer, msg, jugador, PREFIJO, "[]", "&b")
+    else
+        ok, err = pcall(chat.sendMessage, msg, PREFIJO, "[]", "&b")
+    end
     if not ok then
         print("Error enviando chat: " .. tostring(err))
     end
@@ -31,6 +30,20 @@ local function fmtNum(n)
     if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
     if n >= 1000 then return string.format("%.1fk", n / 1000) end
     return tostring(math.floor(n))
+end
+
+local function getCant(it)
+    return tonumber(it.count or it.amount or it.qty or 0) or 0
+end
+
+local function getNombre(it)
+    local n = tostring(it.displayName or "")
+    n = n:gsub("^%[", ""):gsub("%]$", "")
+    if n == "" then
+        local id = tostring(it.name or it.id or "item")
+        n = id:match(":(.+)$") or id
+    end
+    return n
 end
 
 local function obtenerItems()
@@ -54,14 +67,14 @@ local function buscarCoincidencias(consulta, soloCrafteables)
 
     for _, it in ipairs(items) do
         local id = tostring(it.name or it.id or ""):lower()
-        local nombre = tostring(it.displayName or ""):lower()
+        local nombre = getNombre(it):lower()
         local pasaFiltro = (not soloCrafteables) or it.isCraftable
         if pasaFiltro and (id:find(consulta, 1, true) or nombre:find(consulta, 1, true)) then
             table.insert(matches, it)
         end
     end
 
-    table.sort(matches, function(a, b) return (a.amount or 0) > (b.amount or 0) end)
+    table.sort(matches, function(a, b) return getCant(a) > getCant(b) end)
     return matches
 end
 
@@ -81,9 +94,8 @@ local function cmdStock(jugador, arg)
     local limite = math.min(#matches, MAX_RES)
     for i = 1, limite do
         local it = matches[i]
-        local disp = it.displayName or (tostring(it.name or ""):match(":(.+)$") or "item")
         local tag = it.isCraftable and " [Craft]" or ""
-        table.insert(partes, string.format("%s: %s%s", disp, fmtNum(it.amount), tag))
+        table.insert(partes, string.format("%s: %s%s", getNombre(it), fmtNum(getCant(it)), tag))
     end
 
     local extra = (#matches > MAX_RES) and (" (+" .. (#matches - MAX_RES) .. " mas)") or ""
@@ -105,7 +117,7 @@ local function cmdCraft(jugador, arg)
     end
 
     local it = matches[1]
-    local disp = it.displayName or it.name
+    local disp = getNombre(it)
     local ok, res = pcall(me.craftItem, { name = it.name, count = cant })
     if ok and res ~= false then
         responder(jugador, string.format("Crafteando %dx %s.", cant, disp))
@@ -142,14 +154,12 @@ end
 
 term.clear()
 term.setCursorPos(1, 1)
-print("=== JARVIS AE2 ACTIVO ===")
-print("ME Bridge: bottom | Chat Box: top")
+print("=== EXPRESSION2 AE2 ACTIVO ===")
 print("Comandos: !stock, !craft, !energia, !cpus, !ayuda")
-print("-------------------------")
+print("----------------------------")
 
 while true do
     local _, p1, p2, p3 = os.pullEvent("chat")
-    -- En AP 0.8: uuid, username, message (por si acaso, chequea UUID)
     local usuario, mensaje
     if type(p1) == "string" and #p1 == 36 and p1:match("%-") then
         usuario, mensaje = p2, p3
